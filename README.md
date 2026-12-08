@@ -1,223 +1,243 @@
-> ⚠️ **ВНИМАНИЕ: В процес на разработка**
->
-> В момента се извършват съществени промени по основния файл на MyFish. Текущата версия на кода е експериментална и може временно да не функционира.
->
-> Моля, имайте предвид, че това не е стабилна версия за използване. Работата по промените продължава.
+# Kleisli <@)))><
 
-> Повече информация и как да се върне до изпълнима версия в issues. 
+### Малка автономна екосистема, изследваща Haskell, теорията на категориите и изкуствения живот.
 
-# Kleisli `<@)))><`
+<img width="1800" height="949" alt="733397052-a58a4bcb-8fa4-4994-92d6-620266c13021" src="https://github.com/user-attachments/assets/7ab234b4-6232-4853-8f64-812d915d9974" />
 
-<img width="1800" height="949" alt="733397052-a58a4bcb-8fa4-4994-92d6-620266c13021" src="https://github.com/user-attachments/assets/02fb87fc-bb2c-456e-a18b-b5d0305ef4ac" />
+Kleisli е виртуален аквариум, реализиран на Haskell, в който рибите не следват предварително зададени анимации, а притежават собствено поведение, памет и способност да реагират на променящата се среда.
 
+Проектът изследва как чрез функционалното програмиране могат да се моделират автономни агенти, взаимодействия между организми и динамични екосистеми.
 
-*A small autonomous ecosystem in Haskell: fish with independent brains, physical bodies, collective behaviour and heritable traits. An experiment in functional programming, category theory and artificial life.*
-
+Основната идея е да се създаде малък виртуален свят, в който поведението възниква от взаимодействието между множество независими процеси, а не от един централен сценарий.
 
 ---
 
-## What is Kleisli?
+## 1. Основна концепция
 
-**Kleisli** is a virtual aquarium written entirely in Haskell. It is an experiment in artificial life, exploring how autonomous agents can emerge from a system of functional transitions, mathematical structures and interacting rules.
+Всеки организъм в Kleisli притежава собствена поведенческа логика. Рибите могат да:
 
-Each fish has its own brain, memory, physical characteristics and behavioural tendencies. Fish perceive their surroundings, make decisions, search for food, avoid predators, rest, interact with other fish and reproduce.
+- Изследват пространството около себе си.
+- Откриват и търсят храна.
+- Избягват хищници и други опасности.
+- Променят посоката и скоростта си.
+- Почиват и управляват енергията си.
+- Реагират на околната среда.
+- Взаимодействат с други риби.
+- Размножават се и предават характеристики на следващото поколение.
 
-They inhabit a shared world, but each follows its own behavioural logic.
+Светът не е статична декорация. Той се променя с времето, а поведението на организмите зависи от състоянието му.
 
-The project draws inspiration from Conway's *Game of Life* and John von Neumann's **Theory of Self-Reproducing Automata**. It explores these ideas through the perspective of functional programming and category theory.
+Проектът използва терминално ASCII изобразяване, така че симулацията остава достъпна директно от конзолата, без необходимост от графична среда.
 
-Rather than modelling fish as objects with mutable state, Kleisli represents their behaviour through explicit transitions. Memory is passed from one step to the next, while the world evolves through successive simulation steps.
+## 2. Архитектура и Haskell
 
-The result is a small ecosystem in which individual behaviour and collective dynamics interact.
+Една от основните цели на Kleisli е да демонстрира как абстрактни концепции от функционалното програмиране и теорията на категориите могат да намерят практическо приложение.
 
-## Architecture: Brain, Body and World
+Вместо обектите да променят скрито собственото си състояние, поведението се моделира чрез преходи между състояния. Паметта се подава и връща изрично, а случайността се управлява чрез отделен генератор.
 
-The simulation separates three fundamental aspects of an autonomous fish:
-
-- **Brain** — perception, memory, planning and decision-making.
-- **Body** — physical movement, acceleration, turning, momentum and locomotion.
-- **World** — the shared environment in which all agents interact.
-
-The brain decides what the fish should do. The body translates that decision into physical movement. The world provides the conditions and consequences of those actions.
-
-This separation allows behavioural logic and physical dynamics to evolve independently.
-
-## The brain: a Mealy machine in a Kleisli category
-
-The central abstraction of the project is the brain of each fish:
+Централно място заема моделът на мозъка:
 
 ```haskell
-newtype BrainM m = BrainM { runBrainM :: Percept -> m (Decision, BrainM m) }
+newtype BrainM m = BrainM
+  { runBrainM :: Percept -> m (Decision, BrainM m)
+  }
 ```
 
-- **Percept**: what the fish perceives of its surroundings.
-- **Decision**: the action selected by the brain.
-- **BrainM m**: the next state of the brain, with effects represented by the monad `m`.
+Тази конструкция представя поведенческа машина, която получава възприятие за околната среда, произвежда решение и връща следващо състояние на собствения си мозък.
 
-The brain receives a percept, produces a decision and returns its next self. Its memory is immutable and carried forward through the next brain.
+Моделът може да бъде разглеждан като Mealy-подобна коалгебра за функтора:
 
-The structure corresponds to a Mealy-machine-style coalgebra for the functor:
+\[
+F(X)=A\rightarrow T(B\times X)
+\]
 
-$$F(X) = A \to T(B \times X)$$
+Тук:
 
-where:
+- \(A\) представя входа или възприятието.
+- \(T\) представя контекста на изчислението.
+- \(B\) е произведеното решение.
+- \(X\) е следващото състояние на поведенческата машина.
 
-- $A$ represents inputs;
-- $B$ represents outputs;
-- $X$ represents the state;
-- $T$ represents computational effects.
+Така паметта и поведението са част от една изрично моделирана структура.
 
-In Kleisli, the effect monad is `RandM`, a small state monad over a random-number generator. Randomness is therefore explicit and composable within the brain's computation.
+## 3. Промени и разширения – 8 декември 2026 г.
 
-The type encodes the transition structure; the actual behaviour emerges from the rules implemented inside the brain.
+Днешната работа беше насочена към превръщането на аквариума от среда с риби и хранителни обекти в по-богата екосистема, в която организмите зависят и от състоянието на растителността.
 
-## Decisions as a tree
+### 3.1. Динамична растителност
 
-Each simulation step, a brain constructs a small planning structure using `Cofree [] ActionStep`.
+Добавен беше нов тип организъм – `Plant`.
 
-Candidate actions include fleeing, hiding, hunting, feeding, resting and wandering.
-
-Each candidate carries a utility score. The brain evaluates the available alternatives and selects an action according to their relative utility.
-
-This is utility-based planning over candidate actions, rather than a full search through simulated future worlds.
-
-## Physical movement and locomotion
-
-Fish are not simply repositioned according to their decisions. Their bodies have their own physical dynamics.
-
-The movement model includes:
-
-- Turning and directional control.
-- Thrust and acceleration.
-- Drag and momentum.
-- Environmental current.
-- Segmented body movement, with a chain-like spine.
-- Burst-and-glide locomotion.
-
-The segmented body allows the fish's silhouette to respond to its movement and direction, rather than behaving like a rigid symbol moving across the screen.
-
-Burst-and-glide behaviour introduces alternating periods of active propulsion and gliding, giving movement a more organic character.
-
-## Collective behaviour
-
-Fish can also respond to one another.
-
-Schooling behaviour is built around three familiar principles:
-
-- **Separation** — avoiding excessive proximity to neighbouring fish.
-- **Alignment** — adjusting direction to match nearby individuals.
-- **Cohesion** — maintaining proximity to the group.
-
-Together, these behaviours produce coordinated movement without requiring a central controller for the school.
-
-## Evolution and inheritance
-
-<img width="1800" height="949" alt="Kleisli evolution" src="https://github.com/user-attachments/assets/a58a4bcb-8fa4-4994-92d6-620266c13021" />
-
-Each fish carries a collection of heritable `Traits` that influence its physical and behavioural characteristics.
-
-Offspring inherit traits from their parents, with small random mutations introducing variation between generations.
-
-Traits influence properties such as speed, force, hunger, perception, fear and boldness. These characteristics involve trade-offs: greater physical capabilities can carry higher energy costs.
-
-Predation, hunger, ageing and survival shape the population over time.
-
-Evolution is therefore not a separate animation or predefined sequence. It is an ongoing consequence of inheritance, variation and environmental pressure.
-
-## Current features
-
-- Autonomous fish with individual brains and behavioural memory.
-- Brain architecture based on `BrainM RandM`.
-- Mealy-machine-style state transitions.
-- Explicit random effects through `RandM`.
-- Utility-based planning with `Cofree [] ActionStep`.
-- Separate brain, body and world responsibilities.
-- Physical movement with turning, thrust, drag and momentum.
-- Segmented body movement and spine-chain dynamics.
-- Burst-and-glide locomotion.
-- Schooling behaviour: separation, alignment and cohesion.
-- Predators, prey and hiding behaviour.
-- Hunger, energy, ageing and death.
-- Reproduction with inherited traits and random mutations.
-- Food, bubbles and environmental water current.
-- Coloured ASCII terminal visualisation.
-- Braille rendering mode using 2×4 dot cells.
-- Live population and simulation statistics.
-
-## Future development
-
-Kleisli is an ongoing experiment. Its current ecosystem provides a foundation for more complex environmental and behavioural systems.
-
-### 1. A dynamic environment
-
-The next step is to make the world itself more autonomous:
-
-- Growing and spreading aquatic vegetation.
-- Food resources that appear, accumulate and become depleted.
-- Spatial variation in oxygen concentration.
-- Changing local currents and water circulation.
-- Vegetation-based shelters and hiding places.
-- Localised food sources that attract nearby fish.
-
-The environment should not merely provide a background for the agents. It should actively influence their survival and behaviour.
-
-### 2. More sophisticated cognition
-
-Fish could develop more individual behavioural characteristics:
-
-- Distinct personalities and behavioural tendencies.
-- Memory of previously discovered food sources.
-- Familiarity with safe and dangerous locations.
-- Learning from encounters with predators.
-- Exploration and adaptation based on past experience.
-
-### 3. Neuroevolution
-
-A small neural network, represented as a pure function `Percept -> Decision`, could eventually replace some hand-written behavioural rules and evolve alongside the physical traits of the fish.
-
-### 4. Real lookahead
-
-The current planning structure could evolve into a search through simulated future states, allowing fish to evaluate the potential consequences of their actions.
-
-### 5. More complex ecological interactions
-
-The ecosystem could develop more sophisticated relationships between populations, environmental resources, competition, predation and reproduction.
-
-### 6. Time travel
-
-Because the simulation advances through explicit state transitions, storing previous world states would make it possible to rewind, replay and inspect the history of the ecosystem.
-
-## Technologies
-
-- **Language:** Haskell
-- **Compiler:** GHC
-- **Build system:** Cabal
-- **Dependencies:** `base`, `array`
-- **Randomness:** custom `RandM`
-- **Planning:** `Cofree []`
-- **Visualisation:** coloured ASCII and Braille terminal rendering
-
-No external graphics libraries are used.
-
-## Getting started
-
-Requirements: **GHC** and **Cabal**.
-
-```bash
-cabal build
-cabal run kleisli
+```haskell
+data Plant = Plant
+  { plantX      :: !Double
+  , plantHeight :: !Double
+  , plantHealth :: !Double
+  , plantAge    :: !Double
+  } deriving (Eq, Show)
 ```
 
-Press `Ctrl-C` to stop the simulation.
+Всяко растение притежава собствено положение, височина, здравословно състояние и възраст.
 
-## The idea
+Растенията вече не са просто неподвижни елементи от декорацията. Те участват в развитието на средата и се променят с течение на времето.
 
-The interesting question is not simply how to simulate a fish.
+Добавена е функция за актуализиране на растителността:
 
-It is how much autonomy, complexity and interaction can emerge from a relatively small system of types, functions and mathematical structures.
+```haskell
+updatePlants :: Double -> [Plant] -> RandM [Plant]
+```
 
-What happens when independent agents share an environment, make decisions, compete for resources, cooperate, reproduce and evolve?
+Тя управлява няколко процеса:
 
-**Kleisli** is an attempt to explore that question, one fish at a time.
+- **Растеж:** височината на растенията се увеличава постепенно.
+- **Стареене:** всяко растение натрупва възраст с времето.
+- **Здраве:** състоянието му се влияе от околните растения и конкуренцията за пространство.
+- **Естествено отпадане:** растенията могат да изчезнат, когато здравето им спадне прекалено много или достигнат пределната си възраст.
+- **Размножаване:** достатъчно развити и здрави растения могат да създават нови растения на случайно избрани позиции.
 
-An ongoing experiment at the intersection of Haskell, functional programming, category theory and artificial life.
+Добавени са ограничения върху максималната височина и броя на растенията, за да се запази балансът в аквариума.
+
+Това създава растителна популация, която се развива самостоятелно, вместо да остава непроменена през цялата симулация.
+
+### 3.2. Растенията като убежища
+
+Растителността вече има и функционална роля в поведението на рибите.
+
+Добавена е логика за определяне дали дадена риба се намира в зона с растителност:
+
+```haskell
+inKelp :: [Plant] -> V -> Bool
+```
+
+Растенията образуват пространства, които могат да служат като убежища. Това позволява на рибите да използват околната среда не само като пространство за движение, но и като средство за защита.
+
+Добавена е и логика за позициите на потенциалните убежища чрез `plantShelters`.
+
+Тези позиции могат да бъдат използвани от поведенческата система при избор на следващо действие.
+
+Така растителността се превръща в част от решенията на организмите.
+
+### 3.3. Разширено възприятие на рибите
+
+Системата за възприятие е разширена, така че мозъкът на всяка риба да разполага с повече информация за околната среда.
+
+Към информацията за храната, потенциалната плячка и опасностите са добавени данни за растителните зони и наличието на убежища.
+
+Това е важна промяна в архитектурата: рибата вече може да взема решения, като отчита не само къде се намират другите организми, но и как е устроено пространството около нея.
+
+Растителността може да влияе върху възможностите за укриване и поведението при наличие на хищници.
+
+### 3.4. Интегриране на растенията в света
+
+Структурата `World` беше разширена с ново поле:
+
+```haskell
+wPlants :: [Plant]
+```
+
+По този начин растенията стават пълноправна част от състоянието на симулацията.
+
+Това позволява растителността да бъде предавана между отделните стъпки на симулацията, да се актуализира и да бъде достъпна за поведението на рибите.
+
+Началното състояние на аквариума вече включва и първоначална популация от растения с различни височини.
+
+### 3.5. Разширяване на цикъла на симулацията
+
+Основният цикъл `step` беше преработен, така че да включва актуализирането на растителността наред с останалите процеси.
+
+В една стъпка на симулацията се извършват последователно:
+
+1. Изчисляване на поведението и движението на рибите.
+2. Определяне на взаимодействията между организмите.
+3. Обработка на смъртността и оцелелите риби.
+4. Обработка на размножаването.
+5. Актуализиране на растителността.
+6. Проверка за необходимост от възстановяване на популацията.
+7. Актуализиране на храната и мехурчетата.
+8. Запазване на новото състояние на света и генератора на случайни числа.
+
+Тази организация позволява различните подсистеми да се развиват независимо, но да участват в общ процес.
+
+Особено важно е последователното предаване на генератора на случайни числа между изчисленията. Така случайните събития остават част от изрично управлявания функционален поток.
+
+### 3.6. Подобрено визуализиране на растителността
+
+Растенията вече се изобразяват динамично в терминала.
+
+Вместо фиксирани символи се използват текущите им позиции и височини. Добавено е и визуално представяне на стъблата и листата.
+
+Това позволява развитието на растителността да бъде видимо по време на самата симулация.
+
+Растителните елементи са интегрирани и в Braille режима на изобразяване, така че и двата начина на визуализация отразяват актуалното състояние на аквариума.
+
+### 3.7. Подобрения и корекции в кода
+
+По време на интеграцията бяха направени и няколко важни структурни корекции:
+
+- Съгласуване на аргументите при създаването на `World` с реда на полетата в конструктора.
+- Добавяне на начална популация от растения.
+- Корекция на отстъпването в `step`, така че изразите с `let` и `runRandM` да следват правилата на Haskell.
+- Съгласуване на подаваните данни към `stepFish` с разширения модел на възприятие.
+- Корекция на последователността на изчисленията, които използват генератора на случайни числа.
+
+След тези корекции проектът беше успешно зареден и стартиран в GHCi.
+
+---
+
+## 4. Среда и взаимодействия
+
+Kleisli използва няколко взаимосвързани компонента:
+
+| Компонент | Роля |
+|---|---|
+| Риби | Автономни организми със собствено поведение |
+| BrainM | Поведенческа машина с памет |
+| Храна | Хранителен ресурс |
+| Растения | Растящи организми и потенциални убежища |
+| Мехурчета | Динамични елементи на средата |
+| Течения | Влияят върху движението в аквариума |
+| Генератор | Управлява случайните събития |
+
+Тези компоненти образуват обща среда, в която поведението на един организъм може да бъде повлияно от действията и състоянието на останалите.
+
+## 5. Визуализация
+
+Проектът запазва терминалния си характер.
+
+Поддържат се два начина за изобразяване:
+
+- **ASCII режим:** символно представяне на рибите, храната, растенията и останалите елементи.
+- **Braille режим:** по-детайлно представяне чрез Braille символи, позволяващо по-висока пространствена разделителна способност в терминала.
+
+Целта е симулацията да остане лека и достъпна, без да се жертва разнообразието на поведението.
+
+## 6. Идеи за бъдещо развитие
+
+Kleisli е проект в развитие. Следващите възможни разширения включват:
+
+- Зони с различна концентрация на кислород.
+- Променящи се водни течения.
+- Локални хранителни ресурси, които привличат определени организми.
+- По-разнообразни взаимодействия между растенията и рибите.
+- По-сложни механизми за размножаване и наследственост.
+- По-богата екологична конкуренция.
+- По-сложни поведенчески стратегии и адаптация.
+
+Тези разширения биха позволили изследването на още по-сложни форми на взаимодействие между автономни агенти.
+
+## 7. Философия на проекта
+
+Kleisli е вдъхновен от идеите за изкуствен живот, клетъчните автомати и математическото моделиране на самоорганизиращи се системи.
+
+Сред интелектуалните отправни точки са:
+
+- Conway's Game of Life.
+- John von Neumann – *Theory of Self-Reproducing Automata*.
+- Функционалното програмиране и теорията на категориите.
+- Моделите на автономни агенти и динамични системи.
+
+Проектът не се стреми просто да симулира аквариум. Той използва аквариума като малка лаборатория, в която математически структури и програмни абстракции могат да бъдат наблюдавани в действие.
+
+**Kleisli <@)))><**
+
+*Не просто риби, които плуват. Малък свят, който се развива.*
