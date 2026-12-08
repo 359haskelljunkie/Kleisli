@@ -1,3 +1,11 @@
+> ⚠️ **ВНИМАНИЕ: В процес на разработка**
+>
+> В момента се извършват съществени промени по основния файл на MyFish. Текущата версия на кода е експериментална и може временно да не функционира.
+>
+> Моля, имайте предвид, че това не е стабилна версия за използване. Работата по промените продължава.
+
+Повече информация и как да се върне до изпълнима версия в issues. 
+
 # Kleisli `<@)))><`
 
 *A small autonomous ecosystem in Haskell: fish with independent brains, physical bodies, collective behaviour and heritable traits. An experiment in functional programming, category theory and artificial life.*
