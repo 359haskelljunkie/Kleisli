@@ -487,20 +487,13 @@ data Fish = Fish
 
 data Food = Food !V !Double
 
--- От тук запозва добавяне на растения и поведение 
-
--- собствена височина и здраве;
--- растеж с течение на времето;
--- размножаване чрез разпространение на семена;
--- ограничена гъстота, за да не запълнят целия аквариум;
--- реално влияние върху видимостта и укриването на рибите.
-
-data Plant = Plant 
-  { plantX :: !Double
+data Plant = Plant
+  { plantX      :: !Double
   , plantHeight :: !Double
-  , plantHealth :: !Double 
-  , plantAge :: !Double 
-  }
+  , plantHealth :: !Double
+  , plantAge    :: !Double
+  } deriving (Eq, Show)
+
 
 data World = World
   { wFish      :: [Fish]
@@ -515,12 +508,96 @@ data World = World
   , wMaxGen    :: !Int
   }
 
-inKelp :: V -> Bool
-inKelp (V x y) =
-  round y >= rows - 5 && any (\kc -> abs (round x - kc) <= 1) kelpColumns
 
-kelpCenters :: [V]
-kelpCenters = [V (fromIntegral kc) (tankH - 2.5) | kc <- kelpColumns]
+-- Проверяваме дали рибата се намира сред растителността.
+inKelp :: [Plant] -> V -> Bool
+inKelp plants (V x y) =
+  any covered plants
+  where
+    covered p =
+      abs (x - plantX p) <= 1.8
+      && y >= tankH - plantHeight p
+      && y <= tankH - 2
+
+-- Точки, към които рибите могат да се насочват за укритие.
+plantShelters :: [Plant] -> [V]
+plantShelters plants =
+  [ V (plantX p) (tankH - plantHeight p * 0.55)
+  | p <- plants
+  ]
+
+--------------------------------------------------------------------------------
+-- Жизнен цикъл на растенията
+--------------------------------------------------------------------------------
+
+updatePlants :: Double -> [Plant] -> RandM [Plant]
+updatePlants dt plants = do
+
+  let crowding p =
+        length
+          [ q
+          | q <- plants
+          , q /= p
+          , abs (plantX p - plantX q) < 4.5
+          ]
+
+      grow p =
+        let neighbours = fromIntegral (crowding p)
+
+            health' =
+              max 0.05
+              (min 1
+                (plantHealth p + dt * (0.004 - neighbours * 0.0015)))
+
+            height' =
+              min 8.5
+                (plantHeight p + dt * 0.045 * health')
+
+        in p
+          { plantHeight = height'
+          , plantHealth = health'
+          , plantAge = plantAge p + dt
+          }
+
+      grown =
+        [ p'
+        | p <- plants
+        , let p' = grow p
+        , plantHealth p' > 0.08
+        , plantAge p' < 260
+        ]
+
+      mature =
+        [ p
+        | p <- grown
+        , plantAge p > 18
+        , plantHeight p > 4.5
+        , plantHealth p > 0.65
+        ]
+
+  r <- randM
+  offset <- randRange (-4.5) 4.5
+
+  if r < dt * 0.025
+     && length grown < 18
+     && not (null mature)
+    then do
+
+      indexRandom <- randRange 0 (fromIntegral (length mature))
+      let index = min (length mature - 1) (floor indexRandom)
+          parent = mature !! index
+
+          seedX =
+            max 3
+            (min (tankW - 3) (plantX parent + offset))
+
+          seed =
+            Plant seedX 1.2 0.65 0
+
+      pure (seed : grown)
+
+    else
+      pure grown
 
 initSpine :: V -> Double -> Int -> [V]
 initSpine pos hdg n = [pos ^-^ V (fromIntegral i * 0.72 * cos hdg) (fromIntegral i * 0.36 * sin hdg) | i <- [1..n]]
@@ -554,7 +631,11 @@ initWorld :: Word64 -> World
 initWorld seed =
   let (fs, g1) = runRandM (mapM (uncurry spawnRandom) initialFish) (Gen seed)
       food = [Food (V (7 + fromIntegral i * 6.5) (4 + fromIntegral (i `mod` 4) * 3)) 48 | i <- [0..10 :: Int]]
-  in World fs food [] g1 0 (length fs + 1) 0 0 1
+      plants =
+        [ Plant (fromIntegral x) h 0.9 0
+        | (x, h) <- zip kelpColumns [5.0, 6.0, 4.5, 6.5, 5.5, 4.8]
+        ]
+  in World fs food [] plants g1 0 (length fs + 1) 0 0 1
 
 nearest :: V -> Double -> [V] -> Maybe V
 nearest pos radius vs = case [(dist pos v, v) | v <- vs, dist pos v < radius] of
@@ -587,15 +668,15 @@ currentAt t (V _ y) =
   let depthFactor = max 0.15 (1.0 - y / tankH)
   in V (0.55 * depthFactor * sin (t * 0.35 + y * 0.2)) 0
 
-stepFish :: Double -> Double -> [Fish] -> [Food] -> Fish -> RandM Fish
-stepFish wTime dt allFish food f = do
+stepFish :: Double -> Double -> [Fish] -> [Food] -> [Plant] -> Fish -> RandM Fish
+stepFish wTime dt allFish food plants f = do
   let t = fTraits f
       b = fBody f
       pos = bPos b
       others = [o | o <- allFish, fId o /= fId f]
 
       visibleToPredator o =
-        let effSight = if inKelp (bPos (fBody o)) then sight t * 0.45 else sight t
+        let effSight = if inKelp plants (bPos (fBody o)) then sight t * 0.45 else sight t
         in dist pos (bPos (fBody o)) < effSight
 
       prey = [o | o <- others, isPreyFor (fSpecies f) (fSpecies o), visibleToPredator o]
@@ -614,7 +695,7 @@ stepFish wTime dt allFish food f = do
       foodTarget = if canEatFood (fSpecies f) then nearest pos (sight t) foodPositions else Nothing
       preyTarget = nearest pos (sight t) (map (bPos . fBody) prey)
       threat = nearest pos (fearRadius t) (map (bPos . fBody) hunters)
-      shelter = nearest pos (sight t * 1.1) kelpCenters
+      shelter = nearest pos (sight t * 1.1) (plantShelters plants)
       flockCo = centroid (map (bPos . fBody) school)
       flockHd = avgHeading (map (bHeading . fBody) school)
 
@@ -624,7 +705,7 @@ stepFish wTime dt allFish food f = do
                 any (\o -> dist pos (bPos (fBody o)) < reach t) prey
 
       p = Percept pos (bVel b) (bHeading b) dt foodTarget preyTarget threat
-                  shelter flockCo sepVec flockHd (inKelp pos) (ateFood || atePrey)
+                  shelter flockCo sepVec flockHd (inKelp plants pos) (ateFood || atePrey)
 
   (dec, brain') <- runBrainM (fBrain f) p
 
@@ -644,10 +725,15 @@ stepFish wTime dt allFish food f = do
 -- Общ цикъл на екосистемата
 --------------------------------------------------------------------------------
 
+
 step :: Double -> World -> World
 step dt w =
   let old = wFish w
-      (moved, g1) = runRandM (mapM (stepFish (wTime w) dt old (wFood w)) old) (wGen w)
+      (moved, g1) =
+        runRandM
+          (mapM (stepFish (wTime w) dt old (wFood w) (wPlants w)) old)
+          (wGen w)
+
 
       hungryPredators = [h | h <- old, fSpecies h == Predator, fHunger h > 0.25]
       caughtIds =
@@ -677,18 +763,33 @@ step dt w =
       pairs = take room (pickPairs candidates)
 
       ((babies, nextId1, maxG1), g2) =
-        runRandM (makeBabies pairs (wNextId w) (wMaxGen w)) g1
+        runRandM
+          (makeBabies pairs (wNextId w) (wMaxGen w))
+          g1
+
+      (plants1, g3) =
+        runRandM (updatePlants dt (wPlants w)) g2
 
       parentIds = concat [[fId a, fId b] | (a, b) <- pairs]
-      survivors' = map (\f -> if fId f `elem` parentIds then f { fBreed = 24 } else f) survivors
+      survivors' =
+        map (\f -> if fId f `elem` parentIds
+                     then f { fBreed = 24 }
+                     else f)
+            survivors
 
-      ((alive, nextId2), g3) = runRandM (emergencySeed (survivors' ++ babies) nextId1) g2
-      ((food2, bubbles), g4) = runRandM (updateEnvironment dt (wTime w) food1 (wBubbles w)) g3
+      ((alive, nextId2), g4) =
+        runRandM (emergencySeed (survivors' ++ babies) nextId1) g3
+
+      ((food2, bubbles), g5) =
+        runRandM
+          (updateEnvironment dt (wTime w) food1 (wBubbles w))
+          g4
 
   in w { wFish    = alive
        , wFood    = food2
        , wBubbles = bubbles
-       , wGen     = g4
+       , wPlants  = plants1
+       , wGen     = g5
        , wTime    = wTime w + dt
        , wNextId  = nextId2
        , wBirths  = wBirths w + length babies
@@ -776,7 +877,7 @@ putAt r c s = [ ((r, c + i), ch) | (i, ch) <- zip [0..] s
 colorize :: Int -> Int -> Char -> String
 colorize r c ch
   | r == 0 = skyBlue ++ [ch]
-  | ch `elem` "()" && r >= rows - 5 = seaGreen ++ [ch]
+  | ch `elem` "|/\\" = seaGreen ++ [ch]
   | ch == '*' = goldTint ++ [ch]
   | ch == '!' = coralRed ++ [ch]
   | ch `elem` "?z.~o+#^v" = dimGray ++ [ch]
@@ -789,9 +890,27 @@ renderAscii w = unlines (top : body ++ [bottom] ++ map (++ "\ESC[K") status)
     top = skyBlue ++ "+" ++ replicate cols '-' ++ "+"
     bottom = skyBlue ++ "+" ++ replicate cols '=' ++ "+"
     surface = [((0, c), if even (c + tick) then '~' else '-') | c <- [0..cols - 1]]
-    plants = concat
-      [ [((r, c), if even (r + c + tick `div` 3) then '(' else ')') | r <- [rows - 5..rows - 1]]
-      | c <- kelpColumns ]
+    plants = concatMap drawPlant (wPlants w)
+
+    drawPlant p =
+      let baseRow = rows - 2
+          topRow = max 1 (round (tankH - plantHeight p))
+          center = round (plantX p)
+          swayAt r = round (sin (wTime w * 0.8 + plantAge p * 0.3 + fromIntegral r * 0.22))
+          stem =
+            [ ((r, center + swayAt r), '|')
+            | r <- [topRow .. baseRow]
+            , center + swayAt r >= 0
+            , center + swayAt r < cols
+            ]
+          leaves =
+            [ ((r, center + swayAt r + side), if side < 0 then '/' else '\\')
+            | r <- [topRow + 1, topRow + 3 .. baseRow - 1]
+            , side <- [-1, 1]
+            , center + swayAt r + side >= 0
+            , center + swayAt r + side < cols
+            ]
+      in stem ++ leaves
     foodDraw = concat [putAt (round y) (round x) "*" | Food (V x y) _ <- wFood w]
     bubbleDraw = concat [putAt (round y) (round x) "o" | V x y <- wBubbles w]
 
@@ -877,17 +996,23 @@ renderBraille w = unlines (top : body ++ [bottom] ++ map (++ "\ESC[K") status)
       , sx + dx >= 0, sx + dx < subW, sy + dy >= 0, sy + dy < subH ]
 
     bubbleDots = [toSub v | v <- wBubbles w]
-    kelpDots =
-      [ (kc * 2 + dx, sy)
-      | kc <- kelpColumns
-      , sy <- [subH - 20 .. subH - 1]
-      , dx <- [0, 1]
-      , (sy `div` 4 + kc) `mod` 2 == 0 ]
+    plantDots = concatMap plantPixels (wPlants w)
+
+    plantPixels p =
+      let sx = round ((plantX p / tankW) * fromIntegral (subW - 1))
+          heightDots = max 1 (round (plantHeight p / tankH * fromIntegral subH))
+          top = max 0 (subH - heightDots)
+      in [ (sx + dx, sy)
+         | sy <- [top .. subH - 1]
+         , dx <- [-1, 0, 1]
+         , sx + dx >= 0
+         , sx + dx < subW
+         ]
 
     dotGrid :: Array (Int, Int) Int
     dotGrid = accumArray (.|.) 0 ((0, 0), (subW - 1, subH - 1))
               [ ((px, py), 1)
-              | (px, py) <- fishDots ++ foodDots ++ bubbleDots ++ kelpDots ]
+              | (px, py) <- fishDots ++ foodDots ++ bubbleDots ++ plantDots ]
 
     cellChar r c =
       let mask = foldr (.|.) 0
@@ -918,6 +1043,7 @@ renderStatus w modeLabel =
       ++ "  | minnows " ++ show (count Minnow)
       ++ "  | goldfish " ++ show (count Goldfish)
       ++ "  | predators " ++ show (count Predator)
+      ++ "  | plants " ++ show (length (wPlants w))
     , dimGray ++ " gen " ++ show (wMaxGen w)
       ++ "  | births " ++ show (wBirths w)
       ++ "  | deaths " ++ show (wDeaths w)
