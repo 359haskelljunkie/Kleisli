@@ -1,19 +1,23 @@
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveFunctor #-}
--- Kleisli <@)))>< — максимална версия в един файл (само base + array).
+-- Kleisli <@)))>< — разширена версия с курс, завой, опашка, burst-and-glide,
+-- ято (alignment + separation), сегментирано тяло и втори режим с Брайл (2x4).
 -- Компилация: ghc -O2 Kleisli.hs -o kleisli
--- Стартиране: ./kleisli   (Ctrl-C за изход)
+-- Стартиране: ./kleisli          (ASCII режим)
+--             ./kleisli --braille (режим с Брайлови точки 2x4)
 module Main where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (finally)
 import Control.Monad (ap, liftM)
 import Data.Array (Array, accumArray, (!))
-import Data.Bits (shiftR, xor)
+import Data.Bits (shiftR, xor, (.|.))
+import Data.Char (chr)
 import Data.List (maximumBy, minimumBy)
 import Data.Ord (comparing)
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
+import System.Environment (getArgs)
 import System.IO
 
 --------------------------------------------------------------------------------
@@ -29,7 +33,7 @@ dimGray    = "\ESC[38;5;244m"
 resetColor = "\ESC[0m"
 
 --------------------------------------------------------------------------------
--- Минимална чиста монада State за Клайсли стрелките
+-- Чиста монада за случайност в Клайсли стрелките (RandM)
 --------------------------------------------------------------------------------
 
 newtype RandM a = RandM { runRandM :: Gen -> (a, Gen) }
@@ -55,7 +59,7 @@ randRange lo hi = do
   pure (lo + r * (hi - lo))
 
 --------------------------------------------------------------------------------
--- Вектори и геометрия (с корекция за пропорциите на терминалните клетки)
+-- Вектори и ъглова геометрия
 --------------------------------------------------------------------------------
 
 data V = V !Double !Double deriving (Eq, Show)
@@ -76,12 +80,33 @@ len (V x y) = sqrt (x * x + y * y)
 unit :: V -> V
 unit v = let n = len v in if n < 1e-9 then V 0 0 else (1 / n) *^ v
 
-limitV :: Double -> V -> V
-limitV m v = let n = len v in if n > m then (m / n) *^ v else v
-
--- Терминалните клетки са ~2x по-високи от широки
+-- Клетките са ~2x по-високи от широки при рендериране
 dist :: V -> V -> Double
 dist (V x y) (V a b) = sqrt ((x - a) * (x - a) + 4 * (y - b) * (y - b))
+
+-- Нормализира ъгъл в интервала [-pi, pi]
+normAngle :: Double -> Double
+normAngle a =
+  let twoPi = 2 * pi
+      x = (a + pi) `mod'` twoPi - pi
+  in if x < -pi then x + twoPi else x
+  where
+    mod' x y = x - fromIntegral (floor (x / y) :: Int) * y
+
+-- Желан ъгъл на завиване [-1, 1] към целева точка
+turnToward :: Double -> Double -> V -> V -> Double
+turnToward heading turnRate pos target =
+  let d = target ^-^ pos
+  in if len d < 1e-6
+       then 0
+       else
+         let desired = atan2 (2 * sndY d) (fstX d)
+             diff = normAngle (desired - heading)
+             maxStep = max 0.05 turnRate
+         in max (-1) (min 1 (diff / maxStep))
+  where
+    fstX (V x _) = x
+    sndY (V _ y) = y
 
 --------------------------------------------------------------------------------
 -- SplitMix64 генератор на случайни числа
@@ -98,8 +123,10 @@ rand (Gen s) =
   in (fromIntegral (z3 `shiftR` 11) / 9007199254740992, Gen s')
 
 --------------------------------------------------------------------------------
--- Параметри на аквариума
+-- Параметри на аквариума и режими на визуализация
 --------------------------------------------------------------------------------
+
+data RenderMode = AsciiMode | BrailleMode deriving (Eq, Show)
 
 cols, rows :: Int
 cols = 80
@@ -112,10 +139,8 @@ tankH = fromIntegral rows
 frameMicros :: Int
 frameMicros = 33000
 
--- Общ таван на популацията и отделен таван за хищниците
-maxPop, maxPredators :: Int
+maxPop :: Int
 maxPop = 34
-maxPredators = 3
 
 kelpColumns :: [Int]
 kelpColumns = [6, 15, 27, 41, 55, 69]
@@ -127,209 +152,316 @@ kelpColumns = [6, 15, 27, 41, 55, 69]
 data Species = Minnow | Goldfish | Predator deriving (Eq, Show)
 data Mood = Wander | Feed | Hunt | Flee | Hide | Rest | Social deriving (Eq, Show)
 
--- Traits е едновременно фенотип и геном, който се наследява с мутации
 data Traits = Traits
   { maxSpeed   :: !Double
-  , maxForce   :: !Double
+  , turnRate   :: !Double   -- радиани в секунда
   , hungerRate :: !Double
   , sight      :: !Double
   , fearRadius :: !Double
   , reach      :: !Double
-  , boldness   :: !Double   -- склонност към риск vs. търсене на укритие
+  , boldness   :: !Double
   } deriving (Eq, Show)
 
 baseTraits :: Species -> Traits
-baseTraits Minnow   = Traits 9.2 28.0 0.042 21.0 14.0 2.0 0.45
-baseTraits Goldfish = Traits 7.2 21.0 0.034 25.0 17.0 2.4 0.35
-baseTraits Predator = Traits 6.8 17.5 0.024 32.0 0.0  3.8 0.80
+baseTraits Minnow   = Traits 9.5  5.2 0.042 21.0 14.0 2.0 0.45
+baseTraits Goldfish = Traits 7.4  4.0 0.034 25.0 17.0 2.4 0.35
+baseTraits Predator = Traits 7.2  3.3 0.024 32.0 0.0  3.8 0.80
 
--- Енергиен данък за по-висока скорост и по-далечно зрение (еволюционен компромис)
 metabolicCost :: Traits -> Double
 metabolicCost t =
-  0.022 + 0.0018 * maxSpeed t + 0.00045 * sight t
+  0.020 + 0.0016 * maxSpeed t + 0.0004 * sight t + 0.0012 * turnRate t
 
 mutate :: Double -> Double -> Double -> RandM Double
 mutate lo hi val = do
   delta <- randRange (-0.12) 0.12
-  let scaled = val * (1.0 + delta)
-  pure (max lo (min hi scaled))
+  pure (max lo (min hi (val * (1.0 + delta))))
 
 inheritTraits :: Species -> Traits -> Traits -> RandM Traits
 inheritTraits sp a b = do
   let mix x y = (x + y) * 0.5
-  spd <- mutate 4.5 13.0 (mix (maxSpeed a) (maxSpeed b))
-  frc <- mutate 10.0 38.0 (mix (maxForce a) (maxForce b))
+  spd <- mutate 4.5 13.5 (mix (maxSpeed a) (maxSpeed b))
+  trn <- mutate 2.0 7.5  (mix (turnRate a) (turnRate b))
   hng <- mutate 0.015 0.075 (mix (hungerRate a) (hungerRate b))
   sgt <- mutate 12.0 42.0 (mix (sight a) (sight b))
   fer <- if sp == Predator
          then pure 0
          else mutate 8.0 26.0 (mix (fearRadius a) (fearRadius b))
-  rch <- pure (reach (baseTraits sp))
   bld <- mutate 0.05 0.95 (mix (boldness a) (boldness b))
-  pure (Traits spd frc hng sgt fer rch bld)
-
-speciesGlyph :: Species -> Bool -> String
-speciesGlyph Minnow True    = "><>"
-speciesGlyph Minnow False   = "<><"
-speciesGlyph Goldfish True  = "><(((o>"
-speciesGlyph Goldfish False = "<o)))><"
-speciesGlyph Predator True  = "><((((((o>"
-speciesGlyph Predator False = "<o))))))><"
+  pure (Traits spd trn hng sgt fer (reach (baseTraits sp)) bld)
 
 --------------------------------------------------------------------------------
--- Дърво на решения (Cofree-структура) + Клайсли мозък (BrainM)
+-- 1. Разделяне на Тяло (Body), Управление (Control) и Мозък (BrainM)
 --------------------------------------------------------------------------------
 
--- Cofree-подобно дърво: оценка на текущия ход + разклонения към следващи ходове
+data Control = Control
+  { cTurn   :: !Double   -- желано завиване в [-1, 1]
+  , cThrust :: !Double   -- тяга в [0, 1.4]
+  }
+
+data Body = Body
+  { bPos     :: !V
+  , bVel     :: !V
+  , bHeading :: !Double   -- посока на носа в радиани
+  , bPhase   :: !Double   -- фаза на опашката
+  , bSpine   :: ![V]      -- верига сегменти зад главата (от най-близкия до опашката)
+  }
+
+-- Чиста функция на тялото: тяга действа по посока на носа, завоят е ограничен от turnRate
+stepBody :: Double -> V -> Control -> Body -> Body
+stepBody dt current (Control rawTurn rawThrust) b =
+  let turnCmd = max (-1) (min 1 rawTurn)
+      thrustCmd = max 0 (min 1.45 rawThrust)
+      heading' = normAngle (bHeading b + turnCmd * 3.8 * dt)
+      noseDir = V (cos heading') (0.5 * sin heading')
+      -- Съпротивление на водата + тласък напред по носа + леко течение
+      drag = exp (-1.6 * dt)
+      accel = (thrustCmd * 16.0) *^ noseDir ^+^ current
+      vel0 = drag *^ bVel b ^+^ dt *^ accel
+      -- Рибата се движи предимно напред по носа си (малко странично плъзгане при рязък завой)
+      forwardSpeed = max 0 (fstV vel0 * cos heading' + 2.0 * sndV vel0 * sin heading')
+      speed' = min 14.0 (max (if thrustCmd > 0.1 then 1.2 else 0.0) forwardSpeed)
+      vel' = V (speed' * cos heading') (0.5 * speed' * sin heading')
+
+      V nx ny = bPos b ^+^ dt *^ vel'
+      clamp lo hi x v
+        | x < lo    = (lo, abs v * 0.45)
+        | x > hi    = (hi, negate (abs v) * 0.45)
+        | otherwise = (x, v)
+      (x, vx') = clamp 2 (tankW - 2) nx (fstV vel')
+      (y, vy') = clamp 2 (tankH - 4) ny (sndV vel')
+      pos' = V x y
+      actualSpeed = sqrt (vx' * vx' + 4 * vy' * vy')
+
+      -- Фазата на опашката расте със скоростта; при плъзгане бързо затихва
+      phase' = bPhase b + actualSpeed * dt * (1.35 + 1.8 * thrustCmd)
+
+      -- Сегментите следват главата с фиксирана стъпка за плавно извиване
+      segSpacing = 0.72
+      spine' = followChain pos' segSpacing (bSpine b)
+  in Body pos' (V vx' vy') heading' phase' spine'
+  where
+    fstV (V a _) = a
+    sndV (V _ c) = c
+
+followChain :: V -> Double -> [V] -> [V]
+followChain _ _ [] = []
+followChain leader spacing (seg:rest) =
+  let delta = seg ^-^ leader
+      d = dist leader seg
+      seg' = if d < 1e-6
+               then leader ^-^ V spacing 0
+               else leader ^+^ ((spacing / max spacing d) *^ delta)
+  in seg' : followChain seg' spacing rest
+
+--------------------------------------------------------------------------------
+-- Коиндуктивно планиране (Cofree) + Клайсли мозък (BrainM)
+--------------------------------------------------------------------------------
+
 data Cofree f a = a :< f (Cofree f a) deriving Functor
 
 data ActionStep = ActionStep
-  { asMood  :: !Mood
-  , asForce :: !V
-  , asScore :: !Double
+  { asMood   :: !Mood
+  , asTurn   :: !Double
+  , asThrust :: !Double
+  , asScore  :: !Double
   }
 
 type PlanTree = Cofree [] ActionStep
 
--- Свиване (катаморфизъм) на дървото: най-добрата оценка по пътя надолу
 bestPlan :: PlanTree -> ActionStep
 bestPlan (root :< []) = root
 bestPlan (root :< branches) =
   let childBest = maximumBy (comparing asScore) (map bestPlan branches)
   in root { asScore = asScore root + 0.55 * asScore childBest }
 
--- Мозъкът е Клайсли стрелка: Percept -> m (Decision, BrainM m)
 newtype BrainM m = BrainM { runBrainM :: Percept -> m (Decision, BrainM m) }
 
 data Percept = Percept
-  { pPos     :: !V
-  , pVel     :: !V
-  , pDt      :: !Double
-  , pFood    :: !(Maybe V)
-  , pPrey    :: !(Maybe V)
-  , pThreat  :: !(Maybe V)
-  , pShelter :: !(Maybe V)
-  , pMates   :: !(Maybe V)
-  , pInKelp  :: !Bool
-  , pAte     :: !Bool
+  { pPos       :: !V
+  , pVel       :: !V
+  , pHeading   :: !Double
+  , pDt        :: !Double
+  , pFood      :: !(Maybe V)
+  , pPrey      :: !(Maybe V)
+  , pThreat    :: !(Maybe V)
+  , pShelter   :: !(Maybe V)
+  , pFlockCo   :: !(Maybe V)   -- център на ятото
+  , pFlockSep  :: !V           -- вектор за отдалечаване от прекалено близки риби
+  , pFlockHead :: !(Maybe Double) -- среден курс на съседите
+  , pInKelp    :: !Bool
+  , pAte       :: !Bool
   }
 
 data Decision = Decision
-  { dForce  :: !V
+  { dTurn   :: !Double
+  , dThrust :: !Double
   , dMood   :: !Mood
   , dHunger :: !Double
   , dEnergy :: !Double
   }
 
 data Mem = Mem
-  { mHunger  :: !Double
-  , mEnergy  :: !Double
-  , mMood    :: !Mood
-  , mGoal    :: !V
-  , mTimer   :: !Double
-  , mCurious :: !Double
-  , mSocial  :: !Double
+  { mHunger     :: !Double
+  , mEnergy     :: !Double
+  , mMood       :: !Mood
+  , mGoal       :: !V
+  , mTimer      :: !Double
+  , mBurstTimer :: !Double   -- таймер за burst-and-glide импулс
+  , mCurious    :: !Double
+  , mSocial     :: !Double
   }
 
-wallForce :: V -> V
-wallForce (V x y) = V (edge x 5 (tankW - 5)) (edge y 3 (tankH - 4))
-  where edge v lo hi = 7.5 * (max 0 (lo - v) - max 0 (v - hi))
+-- Връща ъгъл на завиване [-1, 1] встрани от заплахата (включва рязък C-start при близост)
+fleeTurn :: Double -> Double -> V -> V -> (Double, Double)
+fleeTurn heading trRate pos threat =
+  let d = dist pos threat
+      awayVec = pos ^-^ threat
+      awayAngle = atan2 (2 * sndV awayVec) (fstX awayVec)
+      -- C-start: при много близка заплаха завихме рязко (~115 градуса) встрани
+      cStart = d < 7.0
+      targetAngle = if cStart
+                      then normAngle (awayAngle + if normAngle (awayAngle - heading) >= 0 then 1.9 else -1.9)
+                      else awayAngle
+      diff = normAngle (targetAngle - heading)
+      turnCmd = max (-1) (min 1 (diff / max 0.05 trRate))
+      thrustCmd = if cStart then 1.42 else 1.22
+  in (turnCmd, thrustCmd)
+  where
+    fstX (V x _) = x
+    sndV (V _ y) = y
 
--- Построява 2-стъпково дърво на плановете и избира най-добрата стратегия
-buildPlans :: Species -> Traits -> Mem -> Percept -> [PlanTree]
-buildPlans sp t m p =
-  let steerTo target spd = limitV (maxForce t) (spd *^ unit (target ^-^ pPos p) ^-^ pVel p)
-      steerAway target spd = steerTo (pPos p ^+^ (pPos p ^-^ target)) spd
-      cruise = (0.36 + 0.20 * mCurious m) * maxSpeed t
-      social = maybe (V 0 0) (\c -> 0.42 *^ steerTo c cruise) (pMates p)
+buildPlans :: Species -> Traits -> Mem -> Percept -> Double -> [PlanTree]
+buildPlans sp t m p burstPulse =
+  let pos = pPos p
+      hdg = pHeading p
+      tr  = turnRate t
+      -- Избягване на стените като корекция на целевата посока
+      wallMarginX = if fstX pos < 6 then 1 else if fstX pos > tankW - 6 then -1 else 0
+      wallMarginY = if sndY pos < 4 then 1 else if sndY pos > tankH - 5 then -1 else 0
+      hasWall = wallMarginX /= 0 || wallMarginY /= 0
+      wallTarget = V (max 4 (min (tankW - 4) (fstX pos + 8 * fromIntegral wallMarginX)))
+                     (max 3 (min (tankH - 4) (sndY pos + 6 * fromIntegral wallMarginY)))
+
+      baseThrust = if burstPulse > 0 then 1.15 else 0.22
 
       fleePlan = case pThreat p of
         Nothing -> []
         Just th ->
-          let d = dist (pPos p) th
-              urgency = (fearRadius t - d + 4) * 3.0
-              f = steerAway th (1.28 * maxSpeed t)
+          let d = dist pos th
+              urgency = (fearRadius t - d + 5) * 3.2
+              (ft, fth) = fleeTurn hdg tr pos th
               followUp = case pShelter p of
                 Nothing -> []
-                Just sh -> [ActionStep Hide (steerTo sh (1.15 * maxSpeed t)) (urgency * 0.8) :< []]
-          in [ActionStep Flee f urgency :< followUp]
+                Just sh -> [ActionStep Hide (turnToward hdg tr pos sh) 1.05 (urgency * 0.8) :< []]
+          in [ActionStep Flee ft fth urgency :< followUp]
 
       hidePlan = case (pThreat p, pShelter p) of
         (Just th, Just sh) ->
           let safety = (1.0 - boldness t) * 26.0 + if pInKelp p then 14.0 else 0.0
-              f = if pInKelp p then (-1.8) *^ pVel p else steerTo sh (1.18 * maxSpeed t)
-              next = [ActionStep Flee (steerAway th (1.25 * maxSpeed t)) 10.0 :< []]
-          in [ActionStep Hide f safety :< next]
+              (ht, hth) = if pInKelp p
+                             then (0.0, 0.12) -- притаена в водораслите
+                             else (turnToward hdg tr pos sh, 1.05)
+              next = [ActionStep Flee (fst (fleeTurn hdg tr pos th)) 1.2 10.0 :< []]
+          in [ActionStep Hide ht hth safety :< next]
         _ -> []
 
       huntPlan = case (sp == Predator, pPrey p) of
         (True, Just pr) | mHunger m > 0.25 ->
-          let d = dist (pPos p) pr
+          let d = dist pos pr
               drive = mHunger m * 42.0 - d * 0.45
-              f = steerTo pr (1.15 * maxSpeed t)
-              burst = [ActionStep Hunt (steerTo pr (1.25 * maxSpeed t)) (drive * 0.7) :< []]
-          in [ActionStep Hunt f drive :< burst]
+              ht = turnToward hdg tr pos pr
+              hth = if d < 8 then 1.25 else max 0.55 burstPulse
+              burst = [ActionStep Hunt ht 1.3 (drive * 0.7) :< []]
+          in [ActionStep Hunt ht hth drive :< burst]
         _ -> []
 
       feedPlan = case (sp /= Predator, pFood p) of
         (True, Just fd) | mHunger m > 0.25 ->
-          let d = dist (pPos p) fd
+          let d = dist pos fd
               drive = mHunger m * 36.0 - d * 0.4
-              f = steerTo fd (0.98 * maxSpeed t)
-          in [ActionStep Feed f drive :< []]
+              ft = turnToward hdg tr pos fd
+              fth = if d < 6 then 0.85 else max 0.45 burstPulse
+          in [ActionStep Feed ft fth drive :< []]
         _ -> []
 
       restPlan =
         let need = if (mMood m == Rest && mEnergy m < 0.72) || mEnergy m < 0.14
                    then (1.0 - mEnergy m) * 40.0
                    else 0.0
-        in if need > 0 then [ActionStep Rest ((-2.2) *^ pVel p) need :< []] else []
+        in if need > 0 then [ActionStep Rest 0.0 0.0 need :< []] else []
 
-      wanderMood = if mSocial m > 0 && maybe False (const True) (pMates p) then Social else Wander
-      wanderForce = case wanderMood of
-        Social -> steerTo (mGoal m) (0.26 * maxSpeed t) ^+^ social
-        _      -> steerTo (mGoal m) cruise ^+^ social
-      basePlan = [ActionStep wanderMood wanderForce 8.0 :< []]
+      -- Ято: комбинация от отдалечаване (separation), подравняване (alignment) и привличане (cohesion)
+      flockTurn =
+        let sep = pFlockSep p
+            sepTurn = if len sep > 0.2
+                        then 0.75 * turnToward hdg tr pos (pos ^+^ (5.0 *^ sep))
+                        else 0.0
+            alignTurn = case pFlockHead p of
+                          Nothing -> 0.0
+                          Just avgH -> 0.45 * max (-1) (min 1 (normAngle (avgH - hdg) / max 0.05 tr))
+            cohTurn = case pFlockCo p of
+                        Nothing -> 0.0
+                        Just co -> 0.35 * turnToward hdg tr pos co
+        in max (-1) (min 1 (sepTurn + alignTurn + cohTurn))
+
+      wanderMood = if mSocial m > 0 && maybe False (const True) (pFlockCo p) then Social else Wander
+      goalTurn = if hasWall
+                   then turnToward hdg tr pos wallTarget
+                   else turnToward hdg tr pos (mGoal m)
+      combinedTurn = max (-1) (min 1 (0.55 * goalTurn + 0.45 * flockTurn))
+      wThrust = if wanderMood == Social then baseThrust * 0.85 else baseThrust
+      basePlan = [ActionStep wanderMood combinedTurn wThrust 8.0 :< []]
 
   in fleePlan ++ hidePlan ++ huntPlan ++ feedPlan ++ restPlan ++ basePlan
+  where
+    fstX (V x _) = x
+    sndY (V _ y) = y
 
 brainM :: Species -> Traits -> Mem -> BrainM RandM
 brainM sp t m = BrainM $ \p -> do
   let dt = pDt p
       speed = len (pVel p)
       resting = mMood m == Rest
-      hasMates = maybe False (const True) (pMates p)
+      hasFlock = maybe False (const True) (pFlockCo p)
 
       hunger
-        | pAte p = max 0 (mHunger m - if sp == Predator then 0.58 else 0.50)
+        | pAte p    = max 0 (mHunger m - if sp == Predator then 0.58 else 0.50)
         | otherwise = min 1 (mHunger m + hungerRate t * dt)
 
       energy
-        | resting = min 1 (mEnergy m + 0.17 * dt)
-        | otherwise = max 0 (mEnergy m - metabolicCost t * dt * (0.4 + speed / maxSpeed t))
+        | resting   = min 1 (mEnergy m + 0.18 * dt)
+        | otherwise = max 0 (mEnergy m - metabolicCost t * dt * (0.35 + speed / maxSpeed t))
 
-  reached <- pure (dist (pPos p) (mGoal m) < 3.0)
   (goal, timer) <-
-    if reached || mTimer m <= 0
+    if dist (pPos p) (mGoal m) < 3.5 || mTimer m <= 0
       then do
         gx <- randRange 4 (tankW - 4)
         gy <- randRange 3 (tankH - 4)
-        tm <- randRange 3.0 9.5
+        tm <- randRange 3.0 9.0
         pure (V gx gy, tm)
       else pure (mGoal m, mTimer m - dt)
 
+  -- 4. Burst-and-glide: периодичен импулс на тяга, последван от плъзгане
+  rBurst <- randM
+  (burstTimer', burstPulse) <-
+    if mBurstTimer m > 0
+      then pure (mBurstTimer m - dt, 1.0)
+      else if not resting && rBurst < dt * (0.55 + 0.25 * mCurious m)
+             then pure (0.45, 1.0)
+             else pure (0.0, 0.0)
+
   rSocial <- randM
   let socialT
-        | mMood m == Social               = mSocial m - dt
-        | hasMates && rSocial < dt * 0.45 = 3.2
-        | otherwise                       = 0
+        | mMood m == Social                = mSocial m - dt
+        | hasFlock && rSocial < dt * 0.45  = 3.5
+        | otherwise                        = 0
 
       mem1 = m { mHunger = hunger, mEnergy = energy, mGoal = goal
-               , mTimer = timer, mSocial = max 0 socialT }
-      chosen = bestPlan (maximumBy (comparing (asScore . bestPlan)) (buildPlans sp t mem1 p))
+               , mTimer = timer, mBurstTimer = burstTimer', mSocial = max 0 socialT }
+      plans = buildPlans sp t mem1 p burstPulse
+      chosen = bestPlan (maximumBy (comparing (asScore . bestPlan)) plans)
       mood = asMood chosen
-      force = asForce chosen ^+^ wallForce (pPos p)
-      decision = Decision force mood hunger energy
+      decision = Decision (asTurn chosen) (asThrust chosen) mood hunger energy
       mem2 = mem1 { mMood = mood }
 
   pure (decision, brainM sp t mem2)
@@ -344,15 +476,13 @@ data Fish = Fish
   , fTraits  :: !Traits
   , fGenNum  :: !Int
   , fBrain   :: BrainM RandM
-  , fPos     :: !V
-  , fVel     :: !V
+  , fBody    :: !Body
   , fMood    :: !Mood
   , fHunger  :: !Double
   , fEnergy  :: !Double
   , fAge     :: !Double
   , fLife    :: !Double
   , fBreed   :: !Double
-  , fRight   :: !Bool
   }
 
 data Food = Food !V !Double
@@ -376,18 +506,24 @@ inKelp (V x y) =
 kelpCenters :: [V]
 kelpCenters = [V (fromIntegral kc) (tankH - 2.5) | kc <- kelpColumns]
 
+initSpine :: V -> Double -> Int -> [V]
+initSpine pos hdg n = [pos ^-^ V (fromIntegral i * 0.72 * cos hdg) (fromIntegral i * 0.36 * sin hdg) | i <- [1..n]]
+
 spawnWithTraits :: Int -> Species -> Traits -> Int -> V -> RandM Fish
 spawnWithTraits ident sp tr genNum pos = do
   a <- randM
   b <- randM
   c <- randM
+  hdg <- randRange (-pi) pi
   let hunger = 0.14 + 0.30 * c
       curiosity = 0.20 + 0.80 * a
       life = case sp of Minnow -> 95; Goldfish -> 125; Predator -> 175
       energy = 0.72 + 0.25 * b
-      mem = Mem hunger energy Wander pos 0 curiosity 0
-  pure (Fish ident sp tr genNum (brainM sp tr mem) pos (V 0 0)
-             Wander hunger energy 0 life (9 + 18 * c) True)
+      segs = case sp of Minnow -> 2; Goldfish -> 3; Predator -> 5
+      body = Body pos (V 0 0) hdg 0 (initSpine pos hdg segs)
+      mem = Mem hunger energy Wander pos 0 0 curiosity 0
+  pure (Fish ident sp tr genNum (brainM sp tr mem) body
+             Wander hunger energy 0 life (9 + 18 * c))
 
 spawnRandom :: Int -> Species -> RandM Fish
 spawnRandom ident sp = do
@@ -396,7 +532,7 @@ spawnRandom ident sp = do
   spawnWithTraits ident sp (baseTraits sp) 1 (V rx ry)
 
 initialFish :: [(Int, Species)]
-initialFish = zip [1..] (replicate 8 Minnow ++ replicate 4 Goldfish ++ [Predator])
+initialFish = zip [1..] (replicate 9 Minnow ++ replicate 4 Goldfish ++ [Predator])
 
 initWorld :: Word64 -> World
 initWorld seed =
@@ -413,6 +549,13 @@ centroid :: [V] -> Maybe V
 centroid [] = Nothing
 centroid vs = Just ((1 / fromIntegral (length vs)) *^ foldr (^+^) (V 0 0) vs)
 
+avgHeading :: [Double] -> Maybe Double
+avgHeading [] = Nothing
+avgHeading hs =
+  let sx = sum (map cos hs)
+      sy = sum (map sin hs)
+  in Just (atan2 sy sx)
+
 isPreyFor :: Species -> Species -> Bool
 isPreyFor Predator Minnow   = True
 isPreyFor Predator Goldfish = True
@@ -423,64 +566,62 @@ canEatFood Minnow   = True
 canEatFood Goldfish = True
 canEatFood Predator = False
 
--- Водно течение: леко синусоидално движение по X, по-силно близо до повърхността
 currentAt :: Double -> V -> V
 currentAt t (V _ y) =
   let depthFactor = max 0.15 (1.0 - y / tankH)
   in V (0.55 * depthFactor * sin (t * 0.35 + y * 0.2)) 0
 
 stepFish :: Double -> Double -> [Fish] -> [Food] -> Fish -> RandM Fish
-stepFish now dt allFish food f = do
+stepFish wTime dt allFish food f = do
   let t = fTraits f
-      pos = fPos f
+      b = fBody f
+      pos = bPos b
       others = [o | o <- allFish, fId o /= fId f]
 
-      -- Ако плячката е във водораслите, хищникът я вижда от по-близо
       visibleToPredator o =
-        let effSight = if inKelp (fPos o) then sight t * 0.45 else sight t
-        in dist pos (fPos o) < effSight
+        let effSight = if inKelp (bPos (fBody o)) then sight t * 0.45 else sight t
+        in dist pos (bPos (fBody o)) < effSight
 
       prey = [o | o <- others, isPreyFor (fSpecies f) (fSpecies o), visibleToPredator o]
       hunters = [o | o <- others, isPreyFor (fSpecies o) (fSpecies f)]
-      friends = [o | o <- others, fSpecies o == fSpecies f, dist pos (fPos o) < 18]
+      school = [o | o <- others, fSpecies o == fSpecies f, dist pos (bPos (fBody o)) < 18]
+      tooClose = [o | o <- others, dist pos (bPos (fBody o)) < 4.5]
+
+      -- Отдалечаване (separation) от твърде близки съседи
+      sepVec = foldr (^+^) (V 0 0)
+        [ let d = pos ^-^ bPos (fBody o)
+              mag = dist pos (bPos (fBody o))
+          in if mag < 1e-5 then V 0 0 else ((4.5 - mag) / 4.5) *^ unit d
+        | o <- tooClose ]
 
       foodPositions = [v | Food v _ <- food]
       foodTarget = if canEatFood (fSpecies f) then nearest pos (sight t) foodPositions else Nothing
-      preyTarget = nearest pos (sight t) (map fPos prey)
-      threat = nearest pos (fearRadius t) (map fPos hunters)
+      preyTarget = nearest pos (sight t) (map (bPos . fBody) prey)
+      threat = nearest pos (fearRadius t) (map (bPos . fBody) hunters)
       shelter = nearest pos (sight t * 1.1) kelpCenters
-      mates = centroid (map fPos friends)
+      flockCo = centroid (map (bPos . fBody) school)
+      flockHd = avgHeading (map (bHeading . fBody) school)
 
       ateFood = canEatFood (fSpecies f) && fHunger f > 0.25 &&
                 any (\(Food v _) -> dist pos v < reach t) food
       atePrey = fSpecies f == Predator && fHunger f > 0.25 &&
-                any (\o -> dist pos (fPos o) < reach t) prey
+                any (\o -> dist pos (bPos (fBody o)) < reach t) prey
 
-      p = Percept pos (fVel f) dt foodTarget preyTarget threat shelter mates
-                  (inKelp pos) (ateFood || atePrey)
+      p = Percept pos (bVel b) (bHeading b) dt foodTarget preyTarget threat
+                  shelter flockCo sepVec flockHd (inKelp pos) (ateFood || atePrey)
 
   (dec, brain') <- runBrainM (fBrain f) p
 
-  let drift = currentAt now pos
-      vel1 = limitV (1.25 * maxSpeed t) (fVel f ^+^ dt *^ (dForce dec ^+^ drift))
-      V vx vy = vel1
-      V nx ny = pos ^+^ V (dt * vx) (0.5 * dt * vy)
-      clamp lo hi x v
-        | x < lo    = (lo, abs v * 0.45)
-        | x > hi    = (hi, negate (abs v) * 0.45)
-        | otherwise = (x, v)
-      (x, vx') = clamp 2 (tankW - 2) nx vx
-      (y, vy') = clamp 2 (tankH - 4) ny vy
+  let ctrl = Control (dTurn dec) (dThrust dec)
+      body' = stepBody dt (currentAt wTime pos) ctrl b
 
-  pure $ f { fPos    = V x y
-           , fVel    = V vx' vy'
+  pure $ f { fBody   = body'
            , fBrain  = brain'
            , fMood   = dMood dec
            , fHunger = dHunger dec
            , fEnergy = dEnergy dec
            , fAge    = fAge f + dt
            , fBreed  = max 0 (fBreed f - dt)
-           , fRight  = if abs vx' > 0.25 then vx' > 0 else fRight f
            }
 
 --------------------------------------------------------------------------------
@@ -492,40 +633,32 @@ step dt w =
   let old = wFish w
       (moved, g1) = runRandM (mapM (stepFish (wTime w) dt old (wFood w)) old) (wGen w)
 
-      -- Улов и хранене се изчисляват спрямо състоянието ПРЕДИ хода
       hungryPredators = [h | h <- old, fSpecies h == Predator, fHunger h > 0.25]
       caughtIds =
         [ fId f | f <- old, fSpecies f /= Predator
-                , any (\h -> dist (fPos f) (fPos h) < reach (fTraits h)) hungryPredators ]
+                , any (\h -> dist (bPos (fBody f)) (bPos (fBody h)) < reach (fTraits h)) hungryPredators ]
       foodEaten (Food v _) =
         any (\f -> canEatFood (fSpecies f) && fHunger f > 0.25 &&
-                   dist (fPos f) v < reach (fTraits f)) old
+                   dist (bPos (fBody f)) v < reach (fTraits f)) old
 
       dead f = fAge f > fLife f || (fHunger f > 0.985 && fEnergy f < 0.06)
       survivors = [f | f <- moved, fId f `notElem` caughtIds, not (dead f)]
       deathsNow = length moved - length survivors
 
-      -- Падаща храна с леко люлеене от течението
       fall (Food (V x y) ttl) =
         let x' = max 3 (min (tankW - 3) (x + 0.35 * dt * sin (wTime w + y)))
         in Food (V x' (min (tankH - 4) (y + 1.35 * dt))) (ttl - dt)
       food1 = [fall fd | fd@(Food _ ttl) <- wFood w, not (foodEaten fd), ttl > 0]
 
-      -- Размножаване с наследяване и мутации; хищниците имат отделен таван
       eligible f = fHunger f < 0.32 && fEnergy f > 0.52 && fAge f > 12 && fBreed f <= 0
       candidates =
         [ (a, b) | (i, a) <- zip [0::Int ..] survivors
                  , b <- drop (i + 1) survivors
                  , fSpecies a == fSpecies b
                  , eligible a, eligible b
-                 , dist (fPos a) (fPos b) < 7.5 ]
+                 , dist (bPos (fBody a)) (bPos (fBody b)) < 7.5 ]
       room = max 0 (maxPop - length survivors)
-      predatorCount = length [f | f <- survivors, fSpecies f == Predator]
-      predRoom = max 0 (maxPredators - predatorCount)
-      allPairs = pickPairs candidates
-      preyPairs = [pr | pr@(a, _) <- allPairs, fSpecies a /= Predator]
-      predPairs = take predRoom [pr | pr@(a, _) <- allPairs, fSpecies a == Predator]
-      pairs = take room (preyPairs ++ predPairs)
+      pairs = take room (pickPairs candidates)
 
       ((babies, nextId1, maxG1), g2) =
         runRandM (makeBabies pairs (wNextId w) (wMaxGen w)) g1
@@ -533,10 +666,7 @@ step dt w =
       parentIds = concat [[fId a, fId b] | (a, b) <- pairs]
       survivors' = map (\f -> if fId f `elem` parentIds then f { fBreed = 24 } else f) survivors
 
-      -- Аварийно попълване САМО при пълно изчезване на вид
       ((alive, nextId2), g3) = runRandM (emergencySeed (survivors' ++ babies) nextId1) g2
-
-      -- Нова храна и мехурчета
       ((food2, bubbles), g4) = runRandM (updateEnvironment dt (wTime w) food1 (wBubbles w)) g3
 
   in w { wFish    = alive
@@ -563,7 +693,7 @@ makeBabies [] nid maxG = pure ([], nid, maxG)
 makeBabies ((a, b):rest) nid maxG = do
   childTraits <- inheritTraits (fSpecies a) (fTraits a) (fTraits b)
   let childGen = max (fGenNum a) (fGenNum b) + 1
-  baby <- spawnWithTraits nid (fSpecies a) childTraits childGen (fPos a)
+  baby <- spawnWithTraits nid (fSpecies a) childTraits childGen (bPos (fBody a))
   (bs, nid2, maxG2) <- makeBabies rest (nid + 1) (max maxG childGen)
   pure (baby : bs, nid2, maxG2)
 
@@ -593,34 +723,51 @@ updateEnvironment dt _ food1 bubbles0 = do
   pure (food2, bubbles1)
 
 --------------------------------------------------------------------------------
--- Цветен терминален рендер + еволюционна телеметрия
+-- 2 & 3. Плавен завой на спрайта + опашка, свързана със скоростта
+--------------------------------------------------------------------------------
+
+tailWag :: Double -> Double -> String
+tailWag speed phase
+  | speed < 0.8 = "-"
+  | otherwise   = case (floor phase :: Int) `mod` 4 of
+      0 -> "~"
+      1 -> "^"
+      2 -> "~"
+      _ -> "v"
+
+-- Разпознаваеми ASCII силуети; огледално обръщане според посоката.
+-- Запазваме хоризонталната форма и при движение нагоре/надолу, вместо
+-- рибката да се превръща в единичен символ (^ или v).
+fishSprite :: Species -> Double -> Double -> Double -> String
+fishSprite sp heading _speed _phase =
+  let facingRight = cos (normAngle heading) >= 0
+  in case (sp, facingRight) of
+       (Minnow, True)    -> "><>"
+       (Minnow, False)   -> "<><"
+       (Goldfish, True)  -> "><(((o>"
+       (Goldfish, False) -> "<o)))><"
+       (Predator, True)  -> "><((((((o>"
+       (Predator, False) -> "<o))))))><"
+
+--------------------------------------------------------------------------------
+-- 6. Рендериране: ASCII режим и Брайлов режим (2x4 точки на клетка)
 --------------------------------------------------------------------------------
 
 putAt :: Int -> Int -> String -> [((Int, Int), Char)]
 putAt r c s = [ ((r, c + i), ch) | (i, ch) <- zip [0..] s
               , r >= 0, r < rows, c + i >= 0, c + i < cols ]
 
--- Цветът на клетка (само кодът, без символа)
-colorOf :: Int -> Char -> String
-colorOf r ch
-  | r == 0                          = skyBlue
-  | ch `elem` "()" && r >= rows - 5 = seaGreen
-  | ch == '*'                       = goldTint
-  | ch == '!'                       = coralRed
-  | ch `elem` "?z.~o"               = dimGray
-  | otherwise                       = skyBlue
+colorize :: Int -> Int -> Char -> String
+colorize r c ch
+  | r == 0 = skyBlue ++ [ch]
+  | ch `elem` "()" && r >= rows - 5 = seaGreen ++ [ch]
+  | ch == '*' = goldTint ++ [ch]
+  | ch == '!' = coralRed ++ [ch]
+  | ch `elem` "?z.~o+#^v" = dimGray ++ [ch]
+  | otherwise = skyBlue ++ [ch]
 
--- Праща цветен код само при смяна на цвета (много по-малко байтове на кадър)
-colorLine :: [(String, Char)] -> String
-colorLine = go ""
-  where
-    go _ [] = ""
-    go cur ((col, ch) : rest)
-      | col == cur = ch : go cur rest
-      | otherwise  = col ++ (ch : go col rest)
-
-render :: World -> String
-render w = unlines (top : body ++ [bottom] ++ map (++ "\ESC[K") status)
+renderAscii :: World -> String
+renderAscii w = unlines (top : body ++ [bottom] ++ map (++ "\ESC[K") status)
   where
     tick = floor (wTime w * 4) :: Int
     top = skyBlue ++ "+" ++ replicate cols '-' ++ "+"
@@ -631,13 +778,22 @@ render w = unlines (top : body ++ [bottom] ++ map (++ "\ESC[K") status)
       | c <- kelpColumns ]
     foodDraw = concat [putAt (round y) (round x) "*" | Food (V x y) _ <- wFood w]
     bubbleDraw = concat [putAt (round y) (round x) "o" | V x y <- wBubbles w]
+
+    -- Сегментите на тялото се рисуват като дискретни точки зад главата
+    spineDraw = concat
+      [ concat [putAt (round sy) (round sx) "." | V sx sy <- drop 1 (bSpine (fBody f))]
+      | f <- wFish w ]
+
     fishDraw = concat
-      [ let glyph = speciesGlyph (fSpecies f) (fRight f)
-            V x y = fPos f
+      [ let b = fBody f
+            V x y = bPos b
+            spd = len (bVel b)
+            glyph = fishSprite (fSpecies f) (bHeading b) spd (bPhase b)
         in putAt (round y) (round x - length glyph `div` 2) glyph
       | f <- wFish w ]
+
     moodDraw = concat
-      [ let V x y = fPos f
+      [ let V x y = bPos (fBody f)
             mark = case fMood f of
               Flee   -> "!"
               Hide   -> "#"
@@ -651,57 +807,137 @@ render w = unlines (top : body ++ [bottom] ++ map (++ "\ESC[K") status)
 
     canvas :: Array (Int, Int) Char
     canvas = accumArray (\_ new -> new) ' ' ((0, 0), (rows - 1, cols - 1))
-             (surface ++ plants ++ foodDraw ++ bubbleDraw ++ fishDraw ++ moodDraw)
+             (surface ++ plants ++ spineDraw ++ foodDraw ++ bubbleDraw ++ fishDraw ++ moodDraw)
 
     body =
-      [ skyBlue ++ "|"
-          ++ colorLine [ (colorOf r ch, ch) | c <- [0..cols - 1], let ch = canvas ! (r, c) ]
-          ++ skyBlue ++ "|"
+      [ skyBlue ++ "|" ++ concat [colorize r c (canvas ! (r, c)) | c <- [0..cols - 1]] ++ skyBlue ++ "|"
       | r <- [0..rows - 1] ]
 
-    count sp = length [f | f <- wFish w, fSpecies f == sp]
+    status = renderStatus w "ASCII"
 
-    -- Средни стойности ПО ВИД (иначе съставът на популацията променя числата)
-    avgOf sp sel =
-      let xs = [sel (fTraits f) | f <- wFish w, fSpecies f == sp]
-      in if null xs then 0 else sum xs / fromIntegral (length xs)
+-- Брайлов режим: 2 колони x 4 реда субпиксели на клетка (160 x 96 точки)
+brailleBit :: Int -> Int -> Int
+brailleBit dx dy = case (dx, dy) of
+  (0, 0) -> 0x01
+  (0, 1) -> 0x02
+  (0, 2) -> 0x04
+  (1, 0) -> 0x08
+  (1, 1) -> 0x10
+  (1, 2) -> 0x20
+  (0, 3) -> 0x40
+  (1, 3) -> 0x80
+  _      -> 0
 
-    fmt1 x = show (fromIntegral (round (x * 10) :: Int) / 10.0 :: Double)
+renderBraille :: World -> String
+renderBraille w = unlines (top : body ++ [bottom] ++ map (++ "\ESC[K") status)
+  where
+    subW = cols * 2
+    subH = rows * 4
+    top = skyBlue ++ "+" ++ replicate cols '-' ++ "+"
+    bottom = skyBlue ++ "+" ++ replicate cols '=' ++ "+"
 
-    status =
-      [ skyBlue ++ " Kleisli <@)))><  |  time " ++ show (floor (wTime w) :: Int) ++ "s"
-        ++ "  | minnows " ++ show (count Minnow)
-        ++ "  | goldfish " ++ show (count Goldfish)
-        ++ "  | predators " ++ show (count Predator)
-      , dimGray ++ " gen max " ++ show (wMaxGen w)
-        ++ "  | births " ++ show (wBirths w)
-        ++ "  | deaths " ++ show (wDeaths w)
-      , dimGray ++ " minnow spd " ++ fmt1 (avgOf Minnow maxSpeed)
-        ++ " sight " ++ fmt1 (avgOf Minnow sight)
-        ++ "  | gold spd " ++ fmt1 (avgOf Goldfish maxSpeed)
-        ++ " sight " ++ fmt1 (avgOf Goldfish sight)
-        ++ "  | Ctrl-C" ++ resetColor ]
+    -- Преобразуваме координатите на аквариума [0..tankW, 0..tankH] в субпиксели
+    toSub (V x y) =
+      let sx = round ((x / tankW) * fromIntegral (subW - 1))
+          sy = round ((y / tankH) * fromIntegral (subH - 1))
+      in (sx, sy)
+
+    fishDots = concat
+      [ let b = fBody f
+            pts = bPos b : bSpine b
+        in concat
+           [ [ (px + dx, py + dy)
+             | let (px, py) = toSub pt
+             , dx <- [-1..1], dy <- [-1..1]
+             , px + dx >= 0, px + dx < subW, py + dy >= 0, py + dy < subH ]
+           | pt <- pts ]
+      | f <- wFish w ]
+
+    foodDots =
+      [ (sx + dx, sy + dy)
+      | Food v _ <- wFood w
+      , let (sx, sy) = toSub v
+      , dx <- [0..1], dy <- [0..1]
+      , sx + dx >= 0, sx + dx < subW, sy + dy >= 0, sy + dy < subH ]
+
+    bubbleDots = [toSub v | v <- wBubbles w]
+    kelpDots =
+      [ (kc * 2 + dx, sy)
+      | kc <- kelpColumns
+      , sy <- [subH - 20 .. subH - 1]
+      , dx <- [0, 1]
+      , (sy `div` 4 + kc) `mod` 2 == 0 ]
+
+    dotGrid :: Array (Int, Int) Int
+    dotGrid = accumArray (.|.) 0 ((0, 0), (subW - 1, subH - 1))
+              [ ((px, py), 1)
+              | (px, py) <- fishDots ++ foodDots ++ bubbleDots ++ kelpDots ]
+
+    cellChar r c =
+      let mask = foldr (.|.) 0
+            [ brailleBit dx dy
+            | dy <- [0..3], dx <- [0..1]
+            , dotGrid ! (c * 2 + dx, r * 4 + dy) /= 0 ]
+      in if mask == 0 then ' ' else chr (0x2800 + mask)
+
+    body =
+      [ skyBlue ++ "|" ++ concat [skyBlue ++ [cellChar r c] | c <- [0..cols - 1]] ++ skyBlue ++ "|"
+      | r <- [0..rows - 1] ]
+
+    status = renderStatus w "BRAILLE 2x4"
+
+renderStatus :: World -> String -> [String]
+renderStatus w modeLabel =
+  let count sp = length [f | f <- wFish w, fSpecies f == sp]
+      preyFish = [f | f <- wFish w, fSpecies f /= Predator]
+      avgSpeed = if null preyFish
+                 then 0
+                 else sum (map (maxSpeed . fTraits) preyFish) / fromIntegral (length preyFish)
+      avgSight = if null preyFish
+                 then 0
+                 else sum (map (sight . fTraits) preyFish) / fromIntegral (length preyFish)
+      fmt1 x = show (fromIntegral (round (x * 10) :: Int) / 10.0 :: Double)
+  in
+    [ skyBlue ++ " Kleisli [" ++ modeLabel ++ "]  |  t " ++ show (floor (wTime w) :: Int) ++ "s"
+      ++ "  | minnows " ++ show (count Minnow)
+      ++ "  | goldfish " ++ show (count Goldfish)
+      ++ "  | predators " ++ show (count Predator)
+    , dimGray ++ " gen " ++ show (wMaxGen w)
+      ++ "  | births " ++ show (wBirths w)
+      ++ "  | deaths " ++ show (wDeaths w)
+      ++ "  | spd " ++ fmt1 avgSpeed
+      ++ "  | sight " ++ fmt1 avgSight
+      ++ "  | Ctrl-C" ++ resetColor ]
 
 --------------------------------------------------------------------------------
 -- Главен цикъл
 --------------------------------------------------------------------------------
 
-loop :: World -> Word64 -> IO ()
-loop !w !t0 = do
-  putStr ("\ESC[H" ++ render w)
+loop :: RenderMode -> World -> Word64 -> IO ()
+loop mode !w !t0 = do
+  let frame = case mode of
+        AsciiMode   -> renderAscii w
+        BrailleMode -> renderBraille w
+  putStr ("\ESC[H" ++ frame)
   hFlush stdout
   t1 <- getMonotonicTimeNSec
   let spent = fromIntegral (t1 - t0) / 1000 :: Double
   threadDelay (max 0 (frameMicros - round spent))
   t2 <- getMonotonicTimeNSec
   let dt = min 0.08 (fromIntegral (t2 - t0) / 1e9)
-  loop (step dt w) t2
+  loop mode (step dt w) t2
+
+parseMode :: [String] -> RenderMode
+parseMode args
+  | any (`elem` ["--braille", "-b"]) args = BrailleMode
+  | otherwise = AsciiMode
 
 main :: IO ()
 main = do
+  mode <- parseMode <$> getArgs
   hSetBuffering stdout (BlockBuffering Nothing)
   seed <- getMonotonicTimeNSec
   t0 <- getMonotonicTimeNSec
   putStr ("\ESC[2J\ESC[H\ESC[?25l" ++ skyBlue)
-  loop (initWorld seed) t0 `finally`
+  loop mode (initWorld seed) t0 `finally`
     (putStr (resetColor ++ "\ESC[?25h\n") >> hFlush stdout)
