@@ -4,15 +4,15 @@
 >
 > Моля, имайте предвид, че това не е стабилна версия за използване. Работата по промените продължава.
 
-Повече информация и как да се върне до изпълнима версия в issues. 
+> Повече информация и как да се върне до изпълнима версия в issues. 
 
 # Kleisli `<@)))><`
 
+<img width="1800" height="949" alt="733397052-a58a4bcb-8fa4-4994-92d6-620266c13021" src="https://github.com/user-attachments/assets/02fb87fc-bb2c-456e-a18b-b5d0305ef4ac" />
+
+
 *A small autonomous ecosystem in Haskell: fish with independent brains, physical bodies, collective behaviour and heritable traits. An experiment in functional programming, category theory and artificial life.*
 
-<p align="center">
- <img width="1344" height="756" alt="Kleisli" src="https://github.com/user-attachments/assets/2877852f-916a-42d9-b53f-8aea2d6f8af1" />
-</p>
 
 ---
 
@@ -25,8 +25,6 @@ Each fish has its own brain, memory, physical characteristics and behavioural te
 They inhabit a shared world, but each follows its own behavioural logic.
 
 The project draws inspiration from Conway's *Game of Life* and John von Neumann's **Theory of Self-Reproducing Automata**. It explores these ideas through the perspective of functional programming and category theory.
-
-<img width="696" height="1000" alt="Theory of Self-Reproducing Automata" src="https://github.com/user-attachments/assets/5decf352-9283-45c8-a8c3-e74d510ce7c6" />
 
 Rather than modelling fish as objects with mutable state, Kleisli represents their behaviour through explicit transitions. Memory is passed from one step to the next, while the world evolves through successive simulation steps.
 
