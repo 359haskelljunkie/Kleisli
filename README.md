@@ -2,164 +2,162 @@
 
 *A small autonomous ecosystem in Haskell: fish with coinductive Mealy machine brains. An experiment in functional programming, category theory and artificial life.*
 
-### Малка автономна екосистема, изследваща Haskell, теорията на категориите и изкуствения живот.
-
 <p align="center">
  <img width="1344" height="756" alt="Kleisli" src="https://github.com/user-attachments/assets/2877852f-916a-42d9-b53f-8aea2d6f8af1" />
 </p>
 
 ---
 
-## Какво е Kleisli?
+## What is Kleisli?
 
-**Kleisli** е виртуален аквариум, реализиран с Haskell, в който всяка рибка притежава собствени степени на свобода.
+**Kleisli** is a virtual aquarium written in Haskell, in which every fish has its own degrees of freedom.
 
-Рибките възприемат заобикалящата ги среда, вземат решения, търсят храна, избягват хищници, почиват, взаимодействат помежду си и се размножават. Всички те обитават общ свят, но всяка има собствена логика на поведение.
+The fish perceive their surroundings, make decisions, look for food, avoid predators, rest, interact with one another and reproduce. They all share a single world, but each one follows its own behavioural logic.
 
-Проектът е експеримент, чиято цел е да демонстрира как идеи от **функционалното програмиране и теорията на категориите** могат да бъдат изразени чрез работеща програмна система.
-Играта "Живот" на Джон Конуей (*Conway's Game of Life*) и **Theory of Self-Reproducing Automata** на Джон фон Нойман ме вдъхновиха за тези математически модели, които искам да изследвам с Haskell.
+The project is an experiment. Its aim is to show how ideas from **functional programming and category theory** can be expressed in a working program.
+Conway's *Game of Life* and John von Neumann's **Theory of Self-Reproducing Automata** inspired me to explore these mathematical models in Haskell.
 
 <img width="696" height="1000" alt="Theory of Self-Reproducing Automata" src="https://github.com/user-attachments/assets/5decf352-9283-45c8-a8c3-e74d510ce7c6" />
 
-Вместо да разглеждаме рибките като обекти с изменяемо вътрешно състояние, изследваме друг подход: поведението е чиста функция, а паметта се предава явно от една стъпка към следващата.
+Rather than treating fish as objects with mutable internal state, the project explores a different approach: behaviour is a pure function, and memory is passed explicitly from one step to the next.
 
-Аквариумът се визуализира изцяло чрез ASCII символи в терминала.
+The aquarium is rendered entirely with ASCII characters in the terminal.
 
-## Мозъкът: коиндуктивна машина на Мили
+## The brain: a coinductive Mealy machine
 
-Централната идея в проекта е мозъкът на всяка рибка:
+The central idea of the project is the brain of each fish:
 
 ```haskell
 newtype Brain = Brain (Percept -> (Decision, Brain))
 ```
 
-Този тип описва машина на Мили:
+This type describes a Mealy machine:
 
-- **Percept** - информацията, която рибката възприема от заобикалящата я среда.
-- **Decision** - решението или действието, което предприема.
-- **Brain** - следващото състояние на нейния мозък.
+- **Percept**: what the fish perceives of its surroundings.
+- **Decision**: the action it takes.
+- **Brain**: the next state of its brain.
 
-Мозъкът получава възприятие, произвежда решение и връща следващия си мозък.
+The brain receives a percept, produces a decision and returns its next self.
 
-Рибката няма изменяемо състояние. Паметта ѝ (глад, енергия, цел, настроение) е неизменяема и живее в затварянето на следващия `Brain`: всяка стъпка връща нов мозък, вместо да променя стария.
+A fish has no mutable state. Its memory (hunger, energy, goal, mood) is immutable and lives in the closure of the next `Brain`: each step returns a new brain instead of altering the old one.
 
-Тази рекурсивна структура е коиндуктивна. Машините на Мили са коалгебри на функтора
+This recursive structure is coinductive. Mealy machines are coalgebras for the functor
 
 $$F(X) = A \to (B \times X)$$
 
-където $A$ е множеството от входовете, $B$ е множеството от изходите, а $X$ е множеството от състояния. Финалната коалгебра на този функтор е $\nu X.\, A \to B \times X$, т.е. причинните функции върху потоци $A^{\omega} \to B^{\omega}$. Типът `Brain` реализира именно тази структура.
+where $A$ is the set of inputs, $B$ is the set of outputs and $X$ is the set of states. The final coalgebra of this functor is $\nu X.\, A \to B \times X$, that is, the causal functions on streams $A^{\omega} \to B^{\omega}$. The `Brain` type realises exactly this structure.
 
-Типът сам по себе си не създава поведението: той дава рамка от чисти преходи, които са явни, съставими и по-лесни за математическо изследване. Самото поведение идва от правилата в мозъка.
+The type does not create the behaviour by itself. It provides a framework of pure transitions that are explicit, composable and easier to study mathematically. The behaviour itself comes from the rules inside the brain.
 
-## Защо името Kleisli?
+## Why the name Kleisli?
 
-Сегашният `Brain` е чист, а случайността се подава през възприятието. Следваща стъпка е мозъкът да се опише чрез стрелки на Клайсли:
+The current `Brain` is pure, and randomness is supplied through the percept. A natural next step is to describe the brain with Kleisli arrows:
 
 ```haskell
 newtype BrainM m = BrainM (Percept -> m (Decision, BrainM m))
 ```
 
-Например с `m = State Gen` случайността става част от самия мозък. Оттам идва и името на проекта.
+With `m = State Gen`, for example, randomness becomes part of the brain itself. This is where the project gets its name.
 
-## Настоящи възможности
+## Current features
 
-- Автономни рибки със собствени поведенчески състояния
-- Коиндуктивно представяне на мозъка чрез `Brain`
-- Възприятие на околната среда и вземане на решения
-- Взаимодействия между хищници и плячка
-- Генериране и консумиране на храна
-- Система за глад, енергия и поведенческа динамика
-- Социални взаимодействия и размножаване
-- Старост, смърт и ограничена популация
-- Обща симулирана среда
-- ASCII визуализация в терминала
-- Реализация изцяло на Haskell
+- Autonomous fish with their own behavioural states
+- Coinductive representation of the brain via `Brain`
+- Perception of the environment and decision-making
+- Predator and prey interactions
+- Food generation and consumption
+- Hunger, energy and behavioural dynamics
+- Social behaviour and reproduction
+- Ageing, death and a limited population
+- A shared simulated environment
+- ASCII visualisation in the terminal
+- Written entirely in Haskell
 
-## Бъдещо развитие
+## Future development
 
-Kleisli е развиващ се експеримент. Настоящият аквариум е само началната точка.
+Kleisli is a work in progress. The current aquarium is only a starting point.
 
-Предвиждат се няколко интересни направления.
+Several directions look promising.
 
-### 1. Геноми и еволюция
+### 1. Genomes and evolution
 
-Характеристиките (`Traits`) на рибките ще се превърнат в техен геном.
+The fish's `Traits` will become their genome.
 
-При раждането новите рибки ще наследяват характеристиките на родителите си, като мутациите ще внасят генетично разнообразие. Естественият отбор, повлиян от условията на средата и хищниците, постепенно ще оформя популацията.
+At birth, new fish will inherit their parents' traits, with mutations introducing genetic variety. Natural selection, shaped by the environment and by predators, will gradually mould the population.
 
-Архитектурата на мозъка може да остане непроменена, докато еволюират параметрите и поведенческите правила, които той въплъщава.
+The architecture of the brain can stay unchanged, while the parameters and behavioural rules it embodies evolve.
 
-### 2. Невроеволюция
+### 2. Neuroevolution
 
-В мозъка може да бъде интегрирана малка невронна мрежа, представена като чиста функция:
+A small neural network, represented as a pure function, could be built into the brain:
 
 ```haskell
 Percept -> Decision
 ```
 
-Вместо предварително да задаваме всяко поведенческо правило, ще дадем възможност на рибките да развиват собствени стратегии за вземане на решения чрез еволюция, подбор и мутации.
+Instead of specifying every behavioural rule in advance, the fish could develop their own decision-making strategies through evolution, selection and mutation.
 
-### 3. Независими агенти и конкурентност
+### 3. Independent agents and concurrency
 
-В настоящата реализация симулацията се развива чрез общ глобален такт.
+At present the simulation advances on a single global clock.
 
-Една бъдеща реализация може да даде на всяка рибка собствена нишка чрез `forkIO`, като `STM` координира достъпа до общата среда.
+A future version could give each fish its own thread with `forkIO`, using `STM` to coordinate access to the shared environment.
 
-Това ще позволи да изследваме различен модел на автономност: независими агенти, които взаимодействат помежду си, без да разчитат на единен глобален часовник.
+This would allow a different model of autonomy to be explored: independent agents that interact without relying on a single global clock.
 
-### 4. Типове и формално ограничаване на поведението
+### 4. Types and formal constraints on behaviour
 
-Поведенческите състояния могат да бъдат представени чрез GADT или индексирани типове.
+Behavioural states could be represented with GADTs or indexed types.
 
-Целта е допустимите преходи между състоянията да бъдат кодирани в типовата система, така че невалидни преходи да не могат да бъдат изразени и да не се компилират.
+The aim is to encode the permitted transitions between states in the type system, so that invalid transitions cannot be expressed and therefore do not compile.
 
-### 5. Функционално реактивно програмиране (FRP)
+### 5. Functional reactive programming (FRP)
 
-Библиотеката Yampa предлага друга интересна посока. Мозъкът може да бъде представен като сигнална функция:
+The Yampa library offers another interesting direction. The brain could be represented as a signal function:
 
 ```haskell
 SF Percept Decision
 ```
 
-Това би свързало поведението на аквариума със структурите на стрелките и функционалните реактивни системи.
+This would connect the behaviour of the aquarium to arrows and functional reactive systems.
 
-### 6. Планиране с Cofree структури
+### 6. Planning with Cofree structures
 
-Структурата `Cofree` може да бъде използвана за представяне на дърво от възможни бъдещи решения.
+The `Cofree` structure could be used to represent a tree of possible future decisions.
 
-Това би отворило възможност рибките не просто да реагират на средата, а да изследват потенциалните последствия от действията си и да избират поведението си въз основа на тях.
+This would let fish do more than react to their surroundings: they could explore the consequences of their actions and choose how to behave on that basis.
 
-### 7. Случайност и ефекти в мозъка
+### 7. Randomness and effects in the brain
 
-Преминаването към `BrainM m` (виж "Защо името Kleisli?") ще направи случайността част от мозъка и ще позволи да се изследват и други ефекти по един и същи начин.
+Moving to `BrainM m` (see "Why the name Kleisli?") would make randomness part of the brain and allow other effects to be explored in the same way.
 
-## Технологии
+## Technologies
 
-- Език: Haskell
-- Компилатор: GHC
-- Система за изграждане: Cabal
-- Зависимости: `base`, `array`
-- Визуализация: ASCII графика в терминала
+- Language: Haskell
+- Compiler: GHC
+- Build system: Cabal
+- Dependencies: `base`, `array`
+- Visualisation: ASCII graphics in the terminal
 
-Не се използват външни графични библиотеки.
+No external graphics libraries are used.
 
-## Стартиране
+## Getting started
 
-Необходими инструменти: **GHC** и **Cabal**.
+Requirements: **GHC** and **Cabal**.
 
 ```bash
 cabal build
 cabal run myFish
 ```
 
-За прекратяване на симулацията натиснете Ctrl-C.
+Press Ctrl-C to stop the simulation.
 
-## Идеята
+## The idea
 
-Интересният въпрос не е просто как да симулираме една рибка.
+The interesting question is not simply how to simulate a single fish.
 
-Интересният въпрос е колко автономност, поведение и взаимодействие могат да възникнат от сравнително малка система от типове, функции и математически структури.
+The interesting question is how much autonomy, behaviour and interaction can emerge from a relatively small system of types, functions and mathematical structures.
 
-**Kleisli** е опит да изследваме този въпрос, една рибка след друга.
+**Kleisli** is an attempt to explore that question, one fish at a time.
 
-Продължаващ експеримент на пресечната точка между Haskell, функционалното програмиране, теорията на категориите и изкуствения живот.
+An ongoing experiment at the intersection of Haskell, functional programming, category theory and artificial life.
