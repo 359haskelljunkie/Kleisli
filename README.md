@@ -1,6 +1,6 @@
 # Kleisli `<@)))><`
 
-*A small autonomous ecosystem in Haskell: fish with coinductive Mealy machine brains. An experiment in functional programming, category theory and artificial life.*
+*A small autonomous ecosystem in Haskell: fish with Kleisli-arrow brains and heritable traits. An experiment in functional programming, category theory and artificial life.*
 
 <p align="center">
  <img width="1344" height="756" alt="Kleisli" src="https://github.com/user-attachments/assets/2877852f-916a-42d9-b53f-8aea2d6f8af1" />
@@ -12,124 +12,85 @@
 
 **Kleisli** is a virtual aquarium written in Haskell, in which every fish has its own degrees of freedom.
 
-The fish perceive their surroundings, make decisions, look for food, avoid predators, rest, interact with one another and reproduce. They all share a single world, but each one follows its own behavioural logic.
+The fish perceive their surroundings, make decisions, look for food, hide from predators, rest, socialise and reproduce. They share a single world, but each one follows its own behavioural logic and carries its own heritable traits.
 
 The project is an experiment. Its aim is to show how ideas from **functional programming and category theory** can be expressed in a working program.
-Conway's *Game of Life* and John von Neumann's **Theory of Self-Reproducing Automata** inspired me to explore these mathematical models in Haskell.
+Conway's *Game of Life* and John von Neumann's **Theory of Self-Reproducing Automata** inspired me to explore these models in Haskell.
 
 <img width="696" height="1000" alt="Theory of Self-Reproducing Automata" src="https://github.com/user-attachments/assets/5decf352-9283-45c8-a8c3-e74d510ce7c6" />
 
-Rather than treating fish as objects with mutable internal state, the project explores a different approach: behaviour is a pure function, and memory is passed explicitly from one step to the next.
+Rather than treating fish as objects with mutable state, the project explores a different approach: behaviour is a pure function, and memory is passed explicitly from one step to the next.
 
-The aquarium is rendered entirely with ASCII characters in the terminal.
+The aquarium is rendered entirely with coloured ASCII characters in the terminal.
 
-## The brain: a coinductive Mealy machine
+## The brain: a Mealy machine in a Kleisli category
 
 The central idea of the project is the brain of each fish:
 
 ```haskell
-newtype Brain = Brain (Percept -> (Decision, Brain))
+newtype BrainM m = BrainM { runBrainM :: Percept -> m (Decision, BrainM m) }
 ```
-
-This type describes a Mealy machine:
 
 - **Percept**: what the fish perceives of its surroundings.
 - **Decision**: the action it takes.
-- **Brain**: the next state of its brain.
+- **BrainM m**: its next brain, with effects in the monad `m`.
 
-The brain receives a percept, produces a decision and returns its next self.
+The brain receives a percept, produces a decision and returns its next self. A fish has no mutable state: its memory (hunger, energy, goal, mood) is immutable and lives in the closure of the next brain.
 
-A fish has no mutable state. Its memory (hunger, energy, goal, mood) is immutable and lives in the closure of the next `Brain`: each step returns a new brain instead of altering the old one.
+Mealy machines with effects in a monad $T$ are coalgebras for the functor
 
-This recursive structure is coinductive. Mealy machines are coalgebras for the functor
+$$F(X) = A \to T(B \times X)$$
 
-$$F(X) = A \to (B \times X)$$
+where $A$ is the set of inputs, $B$ is the set of outputs and $X$ is the set of states. `BrainM` is this structure. In Kleisli, $T$ is `RandM`, a small state monad over a random-number generator, so randomness is part of the brain itself. That is where the project gets its name.
 
-where $A$ is the set of inputs, $B$ is the set of outputs and $X$ is the set of states. The final coalgebra of this functor is $\nu X.\, A \to B \times X$, that is, the causal functions on streams $A^{\omega} \to B^{\omega}$. The `Brain` type realises exactly this structure.
+The type does not create the behaviour by itself. It provides a framework of pure transitions that are explicit and composable. The behaviour comes from the rules inside the brain.
 
-The type does not create the behaviour by itself. It provides a framework of pure transitions that are explicit, composable and easier to study mathematically. The behaviour itself comes from the rules inside the brain.
+## Decisions as a tree
 
-## Why the name Kleisli?
+Each tick, a brain builds a small decision tree (a hand-made `Cofree []` structure) of candidate plans: flee, hide, hunt, feed, rest, wander. Every step carries a utility score, and the best path through the tree is chosen by a fold. This is utility-based planning, not yet a search through simulated futures.
 
-The current `Brain` is pure, and randomness is supplied through the percept. A natural next step is to describe the brain with Kleisli arrows:
+## Evolution
 
-```haskell
-newtype BrainM m = BrainM (Percept -> m (Decision, BrainM m))
-```
-
-With `m = State Gen`, for example, randomness becomes part of the brain itself. This is where the project gets its name.
+The fish's `Traits` (speed, force, hunger rate, sight, fear and boldness) act as a genome. Offspring inherit the average of their parents' traits with small random mutations. Speed and sight cost energy, so no trait is free, and predators, hunger and age shape the population.
 
 ## Current features
 
-- Autonomous fish with their own behavioural states
-- Coinductive representation of the brain via `Brain`
-- Perception of the environment and decision-making
-- Predator and prey interactions
-- Food generation and consumption
-- Hunger, energy and behavioural dynamics
-- Social behaviour and reproduction
-- Ageing, death and a limited population
-- A shared simulated environment
-- ASCII visualisation in the terminal
+- Fish with their own behavioural states and heritable traits
+- Brains as `BrainM RandM`: Mealy machines in a Kleisli category
+- Predators, prey and hiding in kelp
+- Hunger, energy, ageing and death
+- Reproduction with inheritance and mutation
+- Food, bubbles and a gentle water current
+- Coloured ASCII visualisation with live statistics
 - Written entirely in Haskell
 
 ## Future development
 
 Kleisli is a work in progress. The current aquarium is only a starting point.
 
-Several directions look promising.
+### 1. Neuroevolution
 
-### 1. Genomes and evolution
+A small neural network, represented as a pure function `Percept -> Decision`, could be built into the brain and evolved instead of hand-written rules.
 
-The fish's `Traits` will become their genome.
+### 2. Independent agents and concurrency
 
-At birth, new fish will inherit their parents' traits, with mutations introducing genetic variety. Natural selection, shaped by the environment and by predators, will gradually mould the population.
+At present the simulation advances on a single global clock. Each fish could instead run in its own thread with `forkIO`, using `STM` to coordinate access to the shared world.
 
-The architecture of the brain can stay unchanged, while the parameters and behavioural rules it embodies evolve.
+### 3. Types and formal constraints on behaviour
 
-### 2. Neuroevolution
+Behavioural states could be represented with GADTs or indexed types, so that invalid transitions cannot be expressed and therefore do not compile.
 
-A small neural network, represented as a pure function, could be built into the brain:
+### 4. Functional reactive programming
 
-```haskell
-Percept -> Decision
-```
+The Yampa library offers another direction: the brain as a signal function `SF Percept Decision`.
 
-Instead of specifying every behavioural rule in advance, the fish could develop their own decision-making strategies through evolution, selection and mutation.
+### 5. Real lookahead
 
-### 3. Independent agents and concurrency
+The decision tree could grow from hand-scored plans into a search over simulated futures, so that fish weigh the consequences of their actions.
 
-At present the simulation advances on a single global clock.
+### 6. Time travel
 
-A future version could give each fish its own thread with `forkIO`, using `STM` to coordinate access to the shared environment.
-
-This would allow a different model of autonomy to be explored: independent agents that interact without relying on a single global clock.
-
-### 4. Types and formal constraints on behaviour
-
-Behavioural states could be represented with GADTs or indexed types.
-
-The aim is to encode the permitted transitions between states in the type system, so that invalid transitions cannot be expressed and therefore do not compile.
-
-### 5. Functional reactive programming (FRP)
-
-The Yampa library offers another interesting direction. The brain could be represented as a signal function:
-
-```haskell
-SF Percept Decision
-```
-
-This would connect the behaviour of the aquarium to arrows and functional reactive systems.
-
-### 6. Planning with Cofree structures
-
-The `Cofree` structure could be used to represent a tree of possible future decisions.
-
-This would let fish do more than react to their surroundings: they could explore the consequences of their actions and choose how to behave on that basis.
-
-### 7. Randomness and effects in the brain
-
-Moving to `BrainM m` (see "Why the name Kleisli?") would make randomness part of the brain and allow other effects to be explored in the same way.
+Because `step` is a pure function, keeping the past states of the world would let the player rewind and replay the aquarium.
 
 ## Technologies
 
@@ -147,7 +108,7 @@ Requirements: **GHC** and **Cabal**.
 
 ```bash
 cabal build
-cabal run myFish
+cabal run kleisli
 ```
 
 Press Ctrl-C to stop the simulation.
