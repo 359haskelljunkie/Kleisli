@@ -1,3 +1,4 @@
+
 # Kleisli `<@)))><`
 
 *A small autonomous ecosystem in Haskell: fish with Kleisli-arrow brains and heritable traits. An experiment in functional programming, category theory and artificial life.*
@@ -50,6 +51,8 @@ The type does not create the behaviour by itself. It provides a framework of pur
 Each tick, a brain builds a small decision tree (a hand-made `Cofree []` structure) of candidate plans: flee, hide, hunt, feed, rest, wander. Every step carries a utility score, and the best path through the tree is chosen by a fold. This is utility-based planning, not yet a search through simulated futures.
 
 ## Evolution
+
+<img width="1800" height="949" alt="kleisli" src="https://github.com/user-attachments/assets/a58a4bcb-8fa4-4994-92d6-620266c13021" />
 
 The fish's `Traits` (speed, force, hunger rate, sight, fear and boldness) act as a genome. Offspring inherit the average of their parents' traits with small random mutations. Speed and sight cost energy, so no trait is free, and predators, hunger and age shape the population.
 
