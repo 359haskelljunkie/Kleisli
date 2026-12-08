@@ -487,10 +487,26 @@ data Fish = Fish
 
 data Food = Food !V !Double
 
+-- От тук запозва добавяне на растения и поведение 
+
+-- собствена височина и здраве;
+-- растеж с течение на времето;
+-- размножаване чрез разпространение на семена;
+-- ограничена гъстота, за да не запълнят целия аквариум;
+-= реално влияние върху видимостта и укриването на рибите.
+
+data Plant = Plant 
+  { plantX :: !Double
+  , plantHeight :: !Double
+  , plantHealth :: !Double 
+  , plantAge :: !Double 
+  }
+
 data World = World
   { wFish      :: [Fish]
   , wFood      :: [Food]
   , wBubbles   :: [V]
+  , wPlants    :: [Plant]
   , wGen       :: !Gen
   , wTime      :: !Double
   , wNextId    :: !Int
