@@ -1,163 +1,124 @@
-# Kleisli <@)))><
+# Kleisli `<@)))><`
 
-
-### Малка автономна екосистема, изследваща Haskell, теорията на категориите и изкуствения живот.
+*A small autonomous ecosystem in Haskell: fish with Kleisli-arrow brains and heritable traits. An experiment in functional programming, category theory and artificial life.*
 
 <p align="center">
-  <img width="1344" height="756" alt="MyFish" src="https://github.com/user-attachments/assets/b6494161-9cbe-4c0b-9917-ea7b5acb7e29" />
-
+ <img width="1344" height="756" alt="Kleisli" src="https://github.com/user-attachments/assets/2877852f-916a-42d9-b53f-8aea2d6f8af1" />
 </p>
 
 ---
 
-## Какво е Kleisli ?
+## What is Kleisli?
 
-**Kleisli** е виртуален аквариум, реализиран с Haskell, в който всяка рибка притежава собствени степени на свобода.
+**Kleisli** is a virtual aquarium written in Haskell, in which every fish has its own degrees of freedom.
 
-Рибките възприемат заобикалящата ги среда, вземат решения, търсят храна, избягват хищници, почиват, взаимодействат помежду си и се размножават. Всички те обитават общ свят, но всяка има собствена логика на поведение.
+The fish perceive their surroundings, make decisions, look for food, hide from predators, rest, socialise and reproduce. They share a single world, but each one follows its own behavioural logic and carries its own heritable traits.
 
-Проектът не е просто симулация на аквариум. Той е експеримент, чиято цел е да демонстрира как идеи от **функционалното програмиране и теорията на категориите** могат да бъдат изразени чрез работеща програмна система.
+The project is an experiment. Its aim is to show how ideas from **functional programming and category theory** can be expressed in a working program.
+Conway's *Game of Life* and John von Neumann's **Theory of Self-Reproducing Automata** inspired me to explore these models in Haskell.
 
-Вместо да разглеждаме рибките като обекти с изменяемо вътрешно състояние, изследваме друг подход: автономността да произтича от самата структура на типовете.
+<img width="696" height="1000" alt="Theory of Self-Reproducing Automata" src="https://github.com/user-attachments/assets/5decf352-9283-45c8-a8c3-e74d510ce7c6" />
 
-Аквариумът се визуализира изцяло чрез ASCII символи в терминала.
+Rather than treating fish as objects with mutable state, the project explores a different approach: behaviour is a pure function, and memory is passed explicitly from one step to the next.
 
-## Мозъкът: коиндуктивна машина на Мили
+The aquarium is rendered entirely with coloured ASCII characters in the terminal.
 
-Централната идея в проекта е мозъкът на всяка рибка:
+## The brain: a Mealy machine in a Kleisli category
+
+The central idea of the project is the brain of each fish:
 
 ```haskell
-newtype Brain = Brain (Percept -> (Decision, Brain))
+newtype BrainM m = BrainM { runBrainM :: Percept -> m (Decision, BrainM m) }
 ```
 
-Този тип описва състоянието и поведението на машина на Мили:
+- **Percept**: what the fish perceives of its surroundings.
+- **Decision**: the action it takes.
+- **BrainM m**: its next brain, with effects in the monad `m`.
 
-- **Percept** - информацията, която рибката възприема от заобикалящата я среда.
-- **Decision** - решението или действието, което предприема.
-- **Brain** - следващото състояние на нейния мозък.
+The brain receives a percept, produces a decision and returns its next self. A fish has no mutable state: its memory (hunger, energy, goal, mood) is immutable and lives in the closure of the next brain.
 
-Мозъкът получава възприятие, произвежда решение и връща следващия си мозък.
+Mealy machines with effects in a monad $T$ are coalgebras for the functor
 
-Рибката няма изменяемо вътрешно състояние, скрито в мозъка. Вместо това следващото състояние се връща изрично като част от изчислението.
+$$F(X) = A \to T(B \times X)$$
 
-Тази рекурсивна структура е коиндуктивна и е свързана с финалната коалгебра на функтора на машините на Мили:
+where $A$ is the set of inputs, $B$ is the set of outputs and $X$ is the set of states. `BrainM` is this structure. In Kleisli, $T$ is `RandM`, a small state monad over a random-number generator, so randomness is part of the brain itself. That is where the project gets its name.
 
-\[
-F(X) = A \rightarrow (B \times X)
-\]
+The type does not create the behaviour by itself. It provides a framework of pure transitions that are explicit and composable. The behaviour comes from the rules inside the brain.
 
-където \(A\) е множеството от входовете, \(B\) — множеството от изходите, а \(X\) — следващото състояние.
+## Decisions as a tree
 
-С други думи, автономността на рибката е заложена в самия тип.
+Each tick, a brain builds a small decision tree (a hand-made `Cofree []` structure) of candidate plans: flee, hide, hunt, feed, rest, wander. Every step carries a utility score, and the best path through the tree is chosen by a fold. This is utility-based planning, not yet a search through simulated futures.
 
-Така симулацията може да бъде организирана около чисти преходи между състояния, което прави поведението явно, съставимо и по-лесно за математическо изследване.
+## Evolution
 
-## Настоящи възможности
+The fish's `Traits` (speed, force, hunger rate, sight, fear and boldness) act as a genome. Offspring inherit the average of their parents' traits with small random mutations. Speed and sight cost energy, so no trait is free, and predators, hunger and age shape the population.
 
-- Автономни рибки със собствени поведенчески състояния
-- Коиндуктивно представяне на мозъка чрез `Brain`
-- Възприятие на околната среда и вземане на решения
-- Взаимодействия между хищници и плячка
-- Генериране и консумиране на храна
-- Система за глад, енергия и поведенческа динамика
-- Социални взаимодействия и размножаване
-- Обща симулирана среда
-- ASCII визуализация в терминала
-- Реализация изцяло на Haskell
+## Current features
 
-## Бъдещо развитие
+- Fish with their own behavioural states and heritable traits
+- Brains as `BrainM RandM`: Mealy machines in a Kleisli category
+- Predators, prey and hiding in kelp
+- Hunger, energy, ageing and death
+- Reproduction with inheritance and mutation
+- Food, bubbles and a gentle water current
+- Coloured ASCII visualisation with live statistics
+- Written entirely in Haskell
 
-myFish е развиващ се експеримент. Настоящият аквариум е само началната точка.
+## Future development
 
-Предвиждат се няколко интересни направления за бъдещо развитие.
+Kleisli is a work in progress. The current aquarium is only a starting point.
 
-### 1. Геноми и еволюция
+### 1. Neuroevolution
 
-Характеристиките (`Traits`) на рибките ще се превърнат в техен геном.
+A small neural network, represented as a pure function `Percept -> Decision`, could be built into the brain and evolved instead of hand-written rules.
 
-При раждането новите рибки ще наследяват характеристиките на родителите си, като мутациите ще внасят генетично разнообразие. Естественият отбор, повлиян от условията на средата и хищниците, постепенно ще оформя популацията.
+### 2. Independent agents and concurrency
 
-Архитектурата на мозъка може да остане непроменена, докато еволюират параметрите и поведенческите правила
+At present the simulation advances on a single global clock. Each fish could instead run in its own thread with `forkIO`, using `STM` to coordinate access to the shared world.
 
-Архитектурата на мозъка може да остане непроменена, докато еволюират параметрите и поведенческите правила, които той въплъщава.
+### 3. Types and formal constraints on behaviour
 
-2. Невроеволюция
+Behavioural states could be represented with GADTs or indexed types, so that invalid transitions cannot be expressed and therefore do not compile.
 
-В мозъка може да бъде интегрирана малка невронна мрежа, представена като чиста функция:
+### 4. Functional reactive programming
 
-Percept -> Decision
+The Yampa library offers another direction: the brain as a signal function `SF Percept Decision`.
 
-Вместо предварително да задаваме всяко поведенческо правило, ще дадем възможност на рибките да развиват собствени стратегии за вземане на решения чрез еволюция, подбор и мутации.
+### 5. Real lookahead
 
-3. Независими агенти и конкурентност
+The decision tree could grow from hand-scored plans into a search over simulated futures, so that fish weigh the consequences of their actions.
 
-В настоящата реализация симулацията се развива чрез общ глобален такт.
+### 6. Time travel
 
-Една бъдеща реализация може да даде на всяка рибка собствена нишка чрез forkIO, като STM координира достъпа до общата среда.
+Because `step` is a pure function, keeping the past states of the world would let the player rewind and replay the aquarium.
 
-Това ще позволи да изследваме различен модел на автономност: независими агенти, които взаимодействат помежду си, без да разчитат на единен глобален часовник.
+## Technologies
 
-4. Типове и формално ограничаване на поведението
+- Language: Haskell
+- Compiler: GHC
+- Build system: Cabal
+- Dependencies: `base`, `array`
+- Visualisation: ASCII graphics in the terminal
 
-Поведенческите състояния могат да бъдат представени чрез GADT или индексирани типове.
+No external graphics libraries are used.
 
-Целта е допустимите преходи между състоянията да бъдат кодирани в типовата система, така че някои невъзможни или невалидни преходи да не могат да бъдат изразени и съответно да не се компилират.
+## Getting started
 
-5. Функционално реактивно програмиране (FRP)
+Requirements: **GHC** and **Cabal**.
 
-Библиотеки като Yampa и reflex предлагат друга интересна посока.
-
-Мозъкът може да бъде представен като сигнална функция:
-
-SF Percept Decision
-
-Това би свързало поведението на аквариума със структурите на стрелките и функционалните реактивни системи.
-
-6. Планиране с Cofree структури
-
-Структурата Cofree може да бъде използвана за представяне на дърво от възможни бъдещи решения.
-
-Това би отворило възможност рибките не просто да реагират на средата, а да изследват потенциалните последствия от действията си и да избират поведението си въз основа на тях.
-
-## Технологии
-
-Език: Haskell
-
-Компилатор: GHC
-
-Система за изграждане: Cabal
-
-Зависимости: base, array
-
-Визуализация: ASCII графика в терминала
-
-Не се използват външни графични библиотеки.
-
-## Стартиране
-
-**Необходими инструменти**
-
-**GHC**
-
-**Cabal**
-
-## Компилиране
-
+```bash
 cabal build
+cabal run kleisli
+```
 
-## Стартиране
+Press Ctrl-C to stop the simulation.
 
-**cabal run myFish**
+## The idea
 
-За прекратяване на симулацията натиснете Ctrl-C.
+The interesting question is not simply how to simulate a single fish.
 
-## Идеята
+The interesting question is how much autonomy, behaviour and interaction can emerge from a relatively small system of types, functions and mathematical structures.
 
+**Kleisli** is an attempt to explore that question, one fish at a time.
 
-Интересният въпрос не е просто как да симулираме една рибка.
-
-Интересният въпрос е колко автономност, поведение и взаимодействие могат да възникнат от сравнително малка система от типове, функции и математически структури.
-
-**Kleisli** е опит да изследваме този въпрос - една рибка след друга.
-
-Продължаващ експеримент на пресечната точка между Haskell, функционалното програмиране, теорията на категориите и изкуствения живот.
+An ongoing experiment at the intersection of Haskell, functional programming, category theory and artificial life.
