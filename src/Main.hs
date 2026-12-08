@@ -1,7 +1,7 @@
 {-# LANGUAGE BangPatterns #-}
--- myFish: малка автономна екосистема в един терминален аквариум.
+-- myFish v2: малка автономна екосистема в един терминален аквариум.
 -- Зависимости: base + array (без външни библиотеки).
--- Компилация: ghc -O2 MyFish.hs -o myFish
+-- Компилация: ghc -O2 MyFish2.hs -o myFish
 -- Стартиране: ./myFish   (Ctrl-C за изход)
 module Main where
 
@@ -14,6 +14,16 @@ import Data.Ord (comparing)
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.IO
+
+--------------------------------------------------------------------------------
+-- Цвят: небесно син (256-цветова палитра, код 117 = #87d7ff).
+-- Други нюанси: 111 (по-наситен), 153 (по-бледо), 45 (циан).
+-- Истински цвят (ако терминалът го поддържа): "\ESC[38;2;135;206;235m"
+--------------------------------------------------------------------------------
+
+skyBlue, resetColor :: String
+skyBlue    = "\ESC[38;5;117m"
+resetColor = "\ESC[0m"
 
 --------------------------------------------------------------------------------
 -- Вектори и геометрия
@@ -40,6 +50,7 @@ unit v = let n = len v in if n < 1e-9 then V 0 0 else (1/n) *^ v
 limitV :: Double -> V -> V
 limitV m v = let n = len v in if n > m then (m/n) *^ v else v
 
+-- Клетките са ~2x по-високи от широки: вертикалното разстояние тежи двойно
 dist :: V -> V -> Double
 dist (V x y) (V a b) = sqrt ((x-a)*(x-a) + 4*(y-b)*(y-b))
 
@@ -79,6 +90,13 @@ tankH = fromIntegral rows
 frameMicros :: Int
 frameMicros = 33000
 
+-- Таван на популацията и минимален брой "преселници" на вид (против изчезване)
+maxPop :: Int
+maxPop = 30
+
+minimums :: [(Species, Int)]
+minimums = [(Minnow, 3), (Goldfish, 2), (Predator, 1)]
+
 --------------------------------------------------------------------------------
 -- Видове, настроения и индивидуални характеристики
 --------------------------------------------------------------------------------
@@ -102,17 +120,12 @@ traitsOf Goldfish = Traits 7.0 20.0 0.035 24 16 2.4 5
 traitsOf Predator = Traits 6.5 16.0 0.025 31 0  3.8 7
 
 speciesGlyph :: Species -> Bool -> String
-speciesGlyph Minnow True   = "><>"
-speciesGlyph Minnow False  = "<><"
+speciesGlyph Minnow True    = "><>"
+speciesGlyph Minnow False   = "<><"
 speciesGlyph Goldfish True  = "><(((o>"
 speciesGlyph Goldfish False = "<o)))><"
 speciesGlyph Predator True  = "><((((((o>"
 speciesGlyph Predator False = "<o))))))><"
-
-speciesName :: Species -> String
-speciesName Minnow = "minnow"
-speciesName Goldfish = "gold"
-speciesName Predator = "SHARK"
 
 --------------------------------------------------------------------------------
 -- Коиндуктивен мозък: възприятие -> решение + следващ мозък
@@ -144,12 +157,13 @@ data Decision = Decision
 newtype Brain = Brain (Percept -> (Decision, Brain))
 
 data Mem = Mem
-  { mHunger :: !Double
-  , mEnergy :: !Double
-  , mMood   :: !Mood
-  , mGoal   :: !V
-  , mTimer  :: !Double
+  { mHunger  :: !Double
+  , mEnergy  :: !Double
+  , mMood    :: !Mood
+  , mGoal    :: !V
+  , mTimer   :: !Double
   , mCurious :: !Double
+  , mSocial  :: !Double   -- оставащо време в настроение "Social"
   }
 
 wallForce :: V -> V
@@ -162,6 +176,7 @@ brain sp m = Brain $ \p ->
       dt = pDt p
       speed = len (pVel p)
       resting = mMood m == Rest
+      hasMates = maybe False (const True) (pMates p)
       hunger
         | pAte p = max 0 (mHunger m - if sp == Predator then 0.55 else 0.48)
         | otherwise = min 1 (mHunger m + hungerRate t * dt)
@@ -173,12 +188,18 @@ brain sp m = Brain $ \p ->
         | reached || mTimer m <= 0 =
             (V (4 + pR1 p * (tankW-8)) (3 + pR2 p * (tankH-7)), 3 + pR3 p * 7)
         | otherwise = (mGoal m, mTimer m-dt)
+      -- Общителността трае няколко секунди, а не мига всеки кадър
+      socialT
+        | mMood m == Social            = mSocial m - dt
+        | hasMates && pR1 p < dt * 0.4 = 3
+        | otherwise                    = 0
       mood
         | Just _ <- pThreat p = Flee
+        | resting && energy < 0.7 = Rest      -- почива, докато се възстанови
         | energy < 0.13 = Rest
         | sp == Predator && hunger > 0.30 && maybe False (const True) (pPrey p) = Hunt
         | hunger > 0.32 && maybe False (const True) (pFood p) = Feed
-        | maybe False (const True) (pMates p) && pR1 p < 0.25 = Social
+        | socialT > 0 && hasMates = Social
         | otherwise = Wander
       steerTo target spd = limitV (maxForce t)
         (spd *^ unit (target ^-^ pPos p) ^-^ pVel p)
@@ -194,7 +215,7 @@ brain sp m = Brain $ \p ->
         Wander -> steerTo goal cruise ^+^ social
       force = behavior ^+^ wallForce (pPos p)
       decision = Decision force mood hunger energy goal timer
-  in (decision, brain sp (Mem hunger energy mood goal timer (mCurious m)))
+  in (decision, brain sp (Mem hunger energy mood goal timer (mCurious m) (max 0 socialT)))
 
 --------------------------------------------------------------------------------
 -- Организми и свят
@@ -228,16 +249,24 @@ data World = World
   , wDeaths  :: !Int
   }
 
-spawn :: Int -> Species -> Gen -> (Fish,Gen)
-spawn ident sp g0 =
+-- Нова риба на зададена позиция
+spawnAt :: Int -> Species -> V -> Gen -> (Fish,Gen)
+spawnAt ident sp pos g0 =
   let ((a,b,c),g1) = rand3 g0
-      pos = V (5 + a*(tankW-10)) (4 + b*(tankH-9))
       hunger = 0.12 + 0.32*c
       curiosity = 0.25 + 0.75*a
       life = case sp of Minnow -> 95; Goldfish -> 125; Predator -> 170
-      mem = Mem hunger (0.72+0.25*b) Wander pos 0 curiosity
-  in (Fish ident sp pos (V 0 0) (brain sp mem) Wander hunger (0.72+0.25*b)
-        0 life (8+20*c) True,g1)
+      energy = 0.72 + 0.25*b
+      mem = Mem hunger energy Wander pos 0 curiosity 0
+  in (Fish ident sp pos (V 0 0) (brain sp mem) Wander hunger energy
+        0 life (8+20*c) True, g1)
+
+-- Нова риба на случайна позиция (начално зареждане и преселници)
+spawn :: Int -> Species -> Gen -> (Fish,Gen)
+spawn ident sp g0 =
+  let ((a,b,_),g1) = rand3 g0
+      pos = V (5 + a*(tankW-10)) (4 + b*(tankH-9))
+  in spawnAt ident sp pos g1
 
 initialFish :: [(Int,Species)]
 initialFish = zip [1..] (replicate 8 Minnow ++ replicate 4 Goldfish ++ [Predator])
@@ -245,7 +274,7 @@ initialFish = zip [1..] (replicate 8 Minnow ++ replicate 4 Goldfish ++ [Predator
 initWorld :: Word64 -> World
 initWorld seed =
   let (g,fs) = mapAccumL (\gen (i,sp) -> let (f,g')=spawn i sp gen in (g',f)) (Gen seed) initialFish
-      food = [Food (V (12+fromIntegral i*8) (5+fromIntegral (i `mod` 3)*4)) 1 | i <- [0..4]]
+      food = [Food (V (8+fromIntegral i*6) (5+fromIntegral (i `mod` 4)*3)) 45 | i <- [0..9 :: Int]]
   in World fs food [] g 0 (length fs+1) 0 0
 
 nearest :: V -> Double -> [V] -> Maybe V
@@ -310,47 +339,82 @@ step :: Double -> World -> World
 step dt w =
   let old = wFish w
       (g1,moved) = mapAccumL (stepFish dt old (wFood w)) (wGen w) old
-      -- Кой е уловен от хищник?
-      caught f = fSpecies f /= Predator && any (\h -> fId h /= fId f &&
-                         fSpecies h == Predator && fHunger h > 0.25 &&
-                         dist (fPos f) (fPos h) < reach (traitsOf Predator)) moved
-      -- Рибите остаряват; гладът и изчерпаната енергия също имат цена.
+
+      -- Улов и ядене се определят по състоянието ПРЕДИ хода на рибите.
+      -- (Мозъкът вече е намалил глада на ядящия, затова проверката по
+      -- "moved" би показала, че той не е гладен и плячката оцелява.)
+      hungryPredators = [h | h <- old, fSpecies h == Predator, fHunger h > 0.25]
+      caughtIds =
+        [ fId f | f <- old, fSpecies f /= Predator
+                , any (\h -> dist (fPos f) (fPos h) < reach (traitsOf Predator))
+                      hungryPredators ]
+      foodEaten (Food v _) =
+        any (\f -> canEatFood (fSpecies f) && fHunger f > 0.25 &&
+                   dist (fPos f) v < reach (traitsOf (fSpecies f))) old
+
+      -- Смърт: плячка, старост или глад с изтощение.
       dead f = fAge f > fLife f || (fHunger f > 0.985 && fEnergy f < 0.08)
-      survivors = [f | f <- moved, not (caught f), not (dead f)]
+      survivors = [f | f <- moved, fId f `notElem` caughtIds, not (dead f)]
       deathsNow = length moved - length survivors
-      -- Храната се изяжда от тревопасните и пада към дъното.
-      foodEaten (Food v _) = any (\f -> canEatFood (fSpecies f) && fHunger f > 0.25 &&
-                                      dist (fPos f) v < reach (traitsOf (fSpecies f))) moved
-      fall (Food (V x y) ttl) = Food (V x (min (tankH-3) (y+1.4*dt))) (ttl-dt)
-      food1 = [fall fd | fd <- wFood w, not (foodEaten fd), let Food _ ttl=fd, ttl>0]
-      -- Нова храна понякога се появява на повърхността.
+
+      -- Храната пада до дъното, до което рибите реално стигат (tankH-4).
+      fall (Food (V x y) ttl) = Food (V x (min (tankH-4) (y+1.4*dt))) (ttl-dt)
+      food1 = [fall fd | fd@(Food _ ttl) <- wFood w, not (foodEaten fd), ttl > 0]
       ((r1,r2,_),g2) = rand3 g1
-      food2 | r1 < dt*0.22 && length food1 < 9 = Food (V (3+r2*(tankW-6)) 1) 55 : food1
+      food2 | r1 < dt*0.35 && length food1 < 12 = Food (V (3+r2*(tankW-6)) 1) 55 : food1
             | otherwise = food1
-      -- Размножаване: две спокойни, нахранени рибки от един вид създават потомство.
+
+      -- Размножаване: най-много едно потомство на риба, с таван на популацията.
       eligible f = fSpecies f /= Predator && fHunger f < 0.30 && fEnergy f > 0.55 &&
                    fAge f > 12 && fBreed f <= 0
-      pairs = [(a,b) | (i,a) <- zip [0::Int ..] survivors, b <- drop (i+1) survivors,
-                       fSpecies a == fSpecies b, eligible a, eligible b,
-                       dist (fPos a) (fPos b) < 7]
-      (g3,babies,nextId,birthCount) = makeBabies pairs g2 (wNextId w) 0
-      survivors' = map (\f -> if any (\(a,b) -> fId a==fId f || fId b==fId f) pairs
-                               then f { fBreed=22 } else f) survivors
+      candidates = [(a,b) | (i,a) <- zip [0::Int ..] survivors, b <- drop (i+1) survivors,
+                            fSpecies a == fSpecies b, eligible a, eligible b,
+                            dist (fPos a) (fPos b) < 7]
+      room = max 0 (maxPop - length survivors)
+      pairs = take room (pickPairs candidates)
+      (g3,babies,nextId1,birthCount) = makeBabies pairs g2 (wNextId w) 0
+      parentIds = concat [[fId a, fId b] | (a,b) <- pairs]
+      survivors' = map (\f -> if fId f `elem` parentIds then f { fBreed=22 } else f) survivors
+
+      -- Ако някой вид почти е изчезнал, "преплува" нов от съседен аквариум.
+      (alive,g4,nextId2) = topUp (survivors' ++ babies) g3 nextId1
+
       -- Мехурчета излизат близо до дъното и се издигат.
-      ((q1,q2,_),g4) = rand3 g3
+      ((q1,q2,_),g5) = rand3 g4
       risen = [V x (y-3.0*dt) | V x y <- wBubbles w, y>1]
       bubble | q1 < dt*0.65 = V (4+q2*(tankW-8)) (tankH-3) : risen
              | otherwise = risen
-  in w { wFish=survivors'++babies, wFood=food2, wBubbles=bubble
-       , wGen=g4, wTime=wTime w+dt, wNextId=nextId
+  in w { wFish=alive, wFood=food2, wBubbles=bubble
+       , wGen=g5, wTime=wTime w+dt, wNextId=nextId2
        , wBirths=wBirths w+birthCount, wDeaths=wDeaths w+deathsNow }
+
+-- От всички подходящи двойки взема такива, в които никоя риба не се повтаря
+pickPairs :: [(Fish,Fish)] -> [(Fish,Fish)]
+pickPairs = go []
+  where
+    go _ [] = []
+    go used ((a,b):rest)
+      | fId a `elem` used || fId b `elem` used = go used rest
+      | otherwise = (a,b) : go (fId a : fId b : used) rest
 
 makeBabies :: [(Fish,Fish)] -> Gen -> Int -> Int -> (Gen,[Fish],Int,Int)
 makeBabies [] g n count = (g,[],n,count)
 makeBabies ((a,_):rest) g n count =
-  let (baby,g1) = spawn n (fSpecies a) g
+  let (baby,g1) = spawnAt n (fSpecies a) (fPos a) g
       (g2,bs,n2,c2) = makeBabies rest g1 (n+1) (count+1)
   in (g2,baby:bs,n2,c2)
+
+-- Допълва видовете до минималния им брой
+topUp :: [Fish] -> Gen -> Int -> ([Fish],Gen,Int)
+topUp fs0 g0 n0 = go fs0 g0 n0 minimums
+  where
+    go acc gen nid [] = (acc,gen,nid)
+    go acc gen nid ((sp,need):rest)
+      | have >= need = go acc gen nid rest
+      | otherwise =
+          let (f,gen') = spawn nid sp gen
+          in go (f:acc) gen' (nid+1) ((sp,need):rest)
+      where have = length [f | f <- acc, fSpecies f == sp]
 
 --------------------------------------------------------------------------------
 -- Терминално рисуване: аквариумът е единствената сцена
@@ -361,7 +425,7 @@ putAt r c s = [((r,c+i),ch) | (i,ch) <- zip [0..] s,
                               r>=0, r<rows, c+i>=0, c+i<cols]
 
 render :: World -> String
-render w = unlines (top : body ++ [bottom] ++ status)
+render w = unlines (top : body ++ [bottom] ++ map (++ "\ESC[K") status)
   where
     tick = floor (wTime w*4) :: Int
     top = "+" ++ replicate cols '-' ++ "+"
@@ -379,7 +443,7 @@ render w = unlines (top : body ++ [bottom] ++ status)
       | f <- wFish w ]
     moodDraw = concat
       [ let V x y=fPos f
-            mark=case fMood f of Flee -> "!"; Rest -> "z"; Hunt -> "!"; Feed -> "."; _ -> " "
+            mark=case fMood f of Flee -> "!"; Rest -> "z"; Hunt -> "?"; Feed -> "."; _ -> " "
         in putAt (round y-1) (round x) mark
       | f <- wFish w, fMood f `elem` [Flee,Rest,Hunt,Feed] ]
     canvas :: Array (Int,Int) Char
@@ -402,7 +466,7 @@ render w = unlines (top : body ++ [bottom] ++ status)
 
 loop :: World -> Word64 -> IO ()
 loop !w !t0 = do
-  putStr ("\ESC[H" ++ render w)
+  putStr (skyBlue ++ "\ESC[H" ++ render w)
   hFlush stdout
   t1 <- getMonotonicTimeNSec
   let spent = fromIntegral (t1-t0)/1000 :: Double
@@ -416,6 +480,6 @@ main = do
   hSetBuffering stdout (BlockBuffering Nothing)
   seed <- getMonotonicTimeNSec
   t0 <- getMonotonicTimeNSec
-  putStr "\ESC[2J\ESC[H\ESC[?25l"
+  putStr ("\ESC[2J\ESC[H\ESC[?25l" ++ skyBlue)
   loop (initWorld seed) t0 `finally`
-    (putStr "\ESC[?25h\n" >> hFlush stdout)
+    (putStr (resetColor ++ "\ESC[?25h\n") >> hFlush stdout)
