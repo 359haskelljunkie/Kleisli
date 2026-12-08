@@ -60,7 +60,8 @@ F(X)=A\rightarrow T(B\times X)
 
 Така паметта и поведението са част от една изрично моделирана структура.
 
-<img width="1152" height="864" alt="Gemini_Generated_Image_afpiwkafpiwkafpi" src="https://github.com/user-attachments/assets/434e7acc-d6bf-4f0d-b30f-fa557fc959c0" />
+<img width="1152" height="864" alt="Gemini_Generated_Image_fwnwksfwnwksfwnw" src="https://github.com/user-attachments/assets/e18b2f33-24b5-4c48-8408-c1386d5fcd2d" />
+
 
 
 ## 3. Промени и разширения – 8 декември 2026 г.
