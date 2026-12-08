@@ -1,7 +1,6 @@
-
 # Kleisli `<@)))><`
 
-*A small autonomous ecosystem in Haskell: fish with Kleisli-arrow brains and heritable traits. An experiment in functional programming, category theory and artificial life.*
+*A small autonomous ecosystem in Haskell: fish with independent brains, physical bodies, collective behaviour and heritable traits. An experiment in functional programming, category theory and artificial life.*
 
 <p align="center">
  <img width="1344" height="756" alt="Kleisli" src="https://github.com/user-attachments/assets/2877852f-916a-42d9-b53f-8aea2d6f8af1" />
@@ -11,97 +10,186 @@
 
 ## What is Kleisli?
 
-**Kleisli** is a virtual aquarium written in Haskell, in which every fish has its own degrees of freedom.
+**Kleisli** is a virtual aquarium written entirely in Haskell. It is an experiment in artificial life, exploring how autonomous agents can emerge from a system of functional transitions, mathematical structures and interacting rules.
 
-The fish perceive their surroundings, make decisions, look for food, hide from predators, rest, socialise and reproduce. They share a single world, but each one follows its own behavioural logic and carries its own heritable traits.
+Each fish has its own brain, memory, physical characteristics and behavioural tendencies. Fish perceive their surroundings, make decisions, search for food, avoid predators, rest, interact with other fish and reproduce.
 
-The project is an experiment. Its aim is to show how ideas from **functional programming and category theory** can be expressed in a working program.
-Conway's *Game of Life* and John von Neumann's **Theory of Self-Reproducing Automata** inspired me to explore these models in Haskell.
+They inhabit a shared world, but each follows its own behavioural logic.
+
+The project draws inspiration from Conway's *Game of Life* and John von Neumann's **Theory of Self-Reproducing Automata**. It explores these ideas through the perspective of functional programming and category theory.
 
 <img width="696" height="1000" alt="Theory of Self-Reproducing Automata" src="https://github.com/user-attachments/assets/5decf352-9283-45c8-a8c3-e74d510ce7c6" />
 
-Rather than treating fish as objects with mutable state, the project explores a different approach: behaviour is a pure function, and memory is passed explicitly from one step to the next.
+Rather than modelling fish as objects with mutable state, Kleisli represents their behaviour through explicit transitions. Memory is passed from one step to the next, while the world evolves through successive simulation steps.
 
-The aquarium is rendered entirely with coloured ASCII characters in the terminal.
+The result is a small ecosystem in which individual behaviour and collective dynamics interact.
+
+## Architecture: Brain, Body and World
+
+The simulation separates three fundamental aspects of an autonomous fish:
+
+- **Brain** — perception, memory, planning and decision-making.
+- **Body** — physical movement, acceleration, turning, momentum and locomotion.
+- **World** — the shared environment in which all agents interact.
+
+The brain decides what the fish should do. The body translates that decision into physical movement. The world provides the conditions and consequences of those actions.
+
+This separation allows behavioural logic and physical dynamics to evolve independently.
 
 ## The brain: a Mealy machine in a Kleisli category
 
-The central idea of the project is the brain of each fish:
+The central abstraction of the project is the brain of each fish:
 
 ```haskell
 newtype BrainM m = BrainM { runBrainM :: Percept -> m (Decision, BrainM m) }
 ```
 
 - **Percept**: what the fish perceives of its surroundings.
-- **Decision**: the action it takes.
-- **BrainM m**: its next brain, with effects in the monad `m`.
+- **Decision**: the action selected by the brain.
+- **BrainM m**: the next state of the brain, with effects represented by the monad `m`.
 
-The brain receives a percept, produces a decision and returns its next self. A fish has no mutable state: its memory (hunger, energy, goal, mood) is immutable and lives in the closure of the next brain.
+The brain receives a percept, produces a decision and returns its next self. Its memory is immutable and carried forward through the next brain.
 
-Mealy machines with effects in a monad $T$ are coalgebras for the functor
+The structure corresponds to a Mealy-machine-style coalgebra for the functor:
 
 $$F(X) = A \to T(B \times X)$$
 
-where $A$ is the set of inputs, $B$ is the set of outputs and $X$ is the set of states. `BrainM` is this structure. In Kleisli, $T$ is `RandM`, a small state monad over a random-number generator, so randomness is part of the brain itself. That is where the project gets its name.
+where:
 
-The type does not create the behaviour by itself. It provides a framework of pure transitions that are explicit and composable. The behaviour comes from the rules inside the brain.
+- $A$ represents inputs;
+- $B$ represents outputs;
+- $X$ represents the state;
+- $T$ represents computational effects.
+
+In Kleisli, the effect monad is `RandM`, a small state monad over a random-number generator. Randomness is therefore explicit and composable within the brain's computation.
+
+The type encodes the transition structure; the actual behaviour emerges from the rules implemented inside the brain.
 
 ## Decisions as a tree
 
-Each tick, a brain builds a small decision tree (a hand-made `Cofree []` structure) of candidate plans: flee, hide, hunt, feed, rest, wander. Every step carries a utility score, and the best path through the tree is chosen by a fold. This is utility-based planning, not yet a search through simulated futures.
+Each simulation step, a brain constructs a small planning structure using `Cofree [] ActionStep`.
 
-## Evolution
+Candidate actions include fleeing, hiding, hunting, feeding, resting and wandering.
 
-<img width="1800" height="949" alt="kleisli" src="https://github.com/user-attachments/assets/a58a4bcb-8fa4-4994-92d6-620266c13021" />
+Each candidate carries a utility score. The brain evaluates the available alternatives and selects an action according to their relative utility.
 
-The fish's `Traits` (speed, force, hunger rate, sight, fear and boldness) act as a genome. Offspring inherit the average of their parents' traits with small random mutations. Speed and sight cost energy, so no trait is free, and predators, hunger and age shape the population.
+This is utility-based planning over candidate actions, rather than a full search through simulated future worlds.
+
+## Physical movement and locomotion
+
+Fish are not simply repositioned according to their decisions. Their bodies have their own physical dynamics.
+
+The movement model includes:
+
+- Turning and directional control.
+- Thrust and acceleration.
+- Drag and momentum.
+- Environmental current.
+- Segmented body movement, with a chain-like spine.
+- Burst-and-glide locomotion.
+
+The segmented body allows the fish's silhouette to respond to its movement and direction, rather than behaving like a rigid symbol moving across the screen.
+
+Burst-and-glide behaviour introduces alternating periods of active propulsion and gliding, giving movement a more organic character.
+
+## Collective behaviour
+
+Fish can also respond to one another.
+
+Schooling behaviour is built around three familiar principles:
+
+- **Separation** — avoiding excessive proximity to neighbouring fish.
+- **Alignment** — adjusting direction to match nearby individuals.
+- **Cohesion** — maintaining proximity to the group.
+
+Together, these behaviours produce coordinated movement without requiring a central controller for the school.
+
+## Evolution and inheritance
+
+<img width="1800" height="949" alt="Kleisli evolution" src="https://github.com/user-attachments/assets/a58a4bcb-8fa4-4994-92d6-620266c13021" />
+
+Each fish carries a collection of heritable `Traits` that influence its physical and behavioural characteristics.
+
+Offspring inherit traits from their parents, with small random mutations introducing variation between generations.
+
+Traits influence properties such as speed, force, hunger, perception, fear and boldness. These characteristics involve trade-offs: greater physical capabilities can carry higher energy costs.
+
+Predation, hunger, ageing and survival shape the population over time.
+
+Evolution is therefore not a separate animation or predefined sequence. It is an ongoing consequence of inheritance, variation and environmental pressure.
 
 ## Current features
 
-- Fish with their own behavioural states and heritable traits
-- Brains as `BrainM RandM`: Mealy machines in a Kleisli category
-- Predators, prey and hiding in kelp
-- Hunger, energy, ageing and death
-- Reproduction with inheritance and mutation
-- Food, bubbles and a gentle water current
-- Coloured ASCII visualisation with live statistics
-- Written entirely in Haskell
+- Autonomous fish with individual brains and behavioural memory.
+- Brain architecture based on `BrainM RandM`.
+- Mealy-machine-style state transitions.
+- Explicit random effects through `RandM`.
+- Utility-based planning with `Cofree [] ActionStep`.
+- Separate brain, body and world responsibilities.
+- Physical movement with turning, thrust, drag and momentum.
+- Segmented body movement and spine-chain dynamics.
+- Burst-and-glide locomotion.
+- Schooling behaviour: separation, alignment and cohesion.
+- Predators, prey and hiding behaviour.
+- Hunger, energy, ageing and death.
+- Reproduction with inherited traits and random mutations.
+- Food, bubbles and environmental water current.
+- Coloured ASCII terminal visualisation.
+- Braille rendering mode using 2×4 dot cells.
+- Live population and simulation statistics.
 
 ## Future development
 
-Kleisli is a work in progress. The current aquarium is only a starting point.
+Kleisli is an ongoing experiment. Its current ecosystem provides a foundation for more complex environmental and behavioural systems.
 
-### 1. Neuroevolution
+### 1. A dynamic environment
 
-A small neural network, represented as a pure function `Percept -> Decision`, could be built into the brain and evolved instead of hand-written rules.
+The next step is to make the world itself more autonomous:
 
-### 2. Independent agents and concurrency
+- Growing and spreading aquatic vegetation.
+- Food resources that appear, accumulate and become depleted.
+- Spatial variation in oxygen concentration.
+- Changing local currents and water circulation.
+- Vegetation-based shelters and hiding places.
+- Localised food sources that attract nearby fish.
 
-At present the simulation advances on a single global clock. Each fish could instead run in its own thread with `forkIO`, using `STM` to coordinate access to the shared world.
+The environment should not merely provide a background for the agents. It should actively influence their survival and behaviour.
 
-### 3. Types and formal constraints on behaviour
+### 2. More sophisticated cognition
 
-Behavioural states could be represented with GADTs or indexed types, so that invalid transitions cannot be expressed and therefore do not compile.
+Fish could develop more individual behavioural characteristics:
 
-### 4. Functional reactive programming
+- Distinct personalities and behavioural tendencies.
+- Memory of previously discovered food sources.
+- Familiarity with safe and dangerous locations.
+- Learning from encounters with predators.
+- Exploration and adaptation based on past experience.
 
-The Yampa library offers another direction: the brain as a signal function `SF Percept Decision`.
+### 3. Neuroevolution
 
-### 5. Real lookahead
+A small neural network, represented as a pure function `Percept -> Decision`, could eventually replace some hand-written behavioural rules and evolve alongside the physical traits of the fish.
 
-The decision tree could grow from hand-scored plans into a search over simulated futures, so that fish weigh the consequences of their actions.
+### 4. Real lookahead
+
+The current planning structure could evolve into a search through simulated future states, allowing fish to evaluate the potential consequences of their actions.
+
+### 5. More complex ecological interactions
+
+The ecosystem could develop more sophisticated relationships between populations, environmental resources, competition, predation and reproduction.
 
 ### 6. Time travel
 
-Because `step` is a pure function, keeping the past states of the world would let the player rewind and replay the aquarium.
+Because the simulation advances through explicit state transitions, storing previous world states would make it possible to rewind, replay and inspect the history of the ecosystem.
 
 ## Technologies
 
-- Language: Haskell
-- Compiler: GHC
-- Build system: Cabal
-- Dependencies: `base`, `array`
-- Visualisation: ASCII graphics in the terminal
+- **Language:** Haskell
+- **Compiler:** GHC
+- **Build system:** Cabal
+- **Dependencies:** `base`, `array`
+- **Randomness:** custom `RandM`
+- **Planning:** `Cofree []`
+- **Visualisation:** coloured ASCII and Braille terminal rendering
 
 No external graphics libraries are used.
 
@@ -114,13 +202,15 @@ cabal build
 cabal run kleisli
 ```
 
-Press Ctrl-C to stop the simulation.
+Press `Ctrl-C` to stop the simulation.
 
 ## The idea
 
-The interesting question is not simply how to simulate a single fish.
+The interesting question is not simply how to simulate a fish.
 
-The interesting question is how much autonomy, behaviour and interaction can emerge from a relatively small system of types, functions and mathematical structures.
+It is how much autonomy, complexity and interaction can emerge from a relatively small system of types, functions and mathematical structures.
+
+What happens when independent agents share an environment, make decisions, compete for resources, cooperate, reproduce and evolve?
 
 **Kleisli** is an attempt to explore that question, one fish at a time.
 
