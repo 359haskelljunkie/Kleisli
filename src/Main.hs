@@ -24,13 +24,16 @@ import System.IO
 -- Цветове (256-цветова ANSI палитра)
 --------------------------------------------------------------------------------
 
-skyBlue, seaGreen, coralRed, goldTint, dimGray, resetColor :: String
-skyBlue    = "\ESC[38;5;117m"
-seaGreen   = "\ESC[38;5;78m"
-coralRed   = "\ESC[38;5;203m"
-goldTint   = "\ESC[38;5;221m"
-dimGray    = "\ESC[38;5;244m"
-resetColor = "\ESC[0m"
+skyBlue, electricCyan, seaGreen, coralRed,
+  goldTint, dimGray, resetColor :: String
+
+skyBlue      = "\ESC[38;5;39m"
+electricCyan = "\ESC[38;5;51m"
+seaGreen     = "\ESC[38;5;78m"
+coralRed     = "\ESC[38;5;203m"
+goldTint     = "\ESC[38;5;221m"
+dimGray      = "\ESC[38;5;244m"
+resetColor   = "\ESC[0m"
 
 --------------------------------------------------------------------------------
 -- Чиста монада за случайност в Клайсли стрелките (RandM)
@@ -140,7 +143,7 @@ frameMicros :: Int
 frameMicros = 33000
 
 maxPop :: Int
-maxPop = 34
+maxPop = 12
 
 kelpColumns :: [Int]
 kelpColumns = [6, 15, 27, 41, 55, 69]
@@ -207,11 +210,15 @@ data Body = Body
   }
 
 -- Чиста функция на тялото: тяга действа по посока на носа, завоят е ограничен от turnRate
-stepBody :: Double -> V -> Control -> Body -> Body
-stepBody dt current (Control rawTurn rawThrust) b =
+stepBody :: Double -> Double -> V -> Control -> Body -> Body
+stepBody dt maxTurnRate current (Control rawTurn rawThrust) b =
   let turnCmd = max (-1) (min 1 rawTurn)
       thrustCmd = max 0 (min 1.45 rawThrust)
-      heading' = normAngle (bHeading b + turnCmd * 3.8 * dt)
+      -- Индивидуалната генетична характеристика вече управлява реалния завой.
+      -- Долната граница предпазва от нулева или невалидна скорост на завъртане.
+      effectiveTurnRate = max 0.05 maxTurnRate
+      heading' = normAngle
+        (bHeading b + turnCmd * effectiveTurnRate * dt)
       noseDir = V (cos heading') (0.5 * sin heading')
       -- Съпротивление на водата + тласък напред по носа + леко течение
       drag = exp (-1.6 * dt)
@@ -550,8 +557,8 @@ updatePlants dt plants = do
                 (plantHealth p + dt * (0.004 - neighbours * 0.0015)))
 
             height' =
-              min 8.5
-                (plantHeight p + dt * 0.045 * health')
+              min 5.2
+                 (plantHeight p + dt * 0.025 * health')
 
         in p
           { plantHeight = height'
@@ -571,7 +578,7 @@ updatePlants dt plants = do
         [ p
         | p <- grown
         , plantAge p > 18
-        , plantHeight p > 4.5
+        , plantHeight p > 3.5
         , plantHealth p > 0.65
         ]
 
@@ -592,7 +599,7 @@ updatePlants dt plants = do
             (min (tankW - 3) (plantX parent + offset))
 
           seed =
-            Plant seedX 1.2 0.65 0
+            Plant seedX 0.8 0.65 0
 
       pure (seed : grown)
 
@@ -625,7 +632,8 @@ spawnRandom ident sp = do
   spawnWithTraits ident sp (baseTraits sp) 1 (V rx ry)
 
 initialFish :: [(Int, Species)]
-initialFish = zip [1..] (replicate 9 Minnow ++ replicate 4 Goldfish ++ [Predator])
+initialFish =
+  zip [1..] (replicate 5 Minnow ++ replicate 2 Goldfish ++ [Predator])
 
 initWorld :: Word64 -> World
 initWorld seed =
@@ -633,7 +641,8 @@ initWorld seed =
       food = [Food (V (7 + fromIntegral i * 6.5) (4 + fromIntegral (i `mod` 4) * 3)) 48 | i <- [0..10 :: Int]]
       plants =
         [ Plant (fromIntegral x) h 0.9 0
-        | (x, h) <- zip kelpColumns [5.0, 6.0, 4.5, 6.5, 5.5, 4.8]
+        | (x, h) <- zip kelpColumns
+            [3.0, 3.8, 2.8, 4.0, 3.4, 3.0]
         ]
   in World fs food [] plants g1 0 (length fs + 1) 0 0 1
 
@@ -710,7 +719,7 @@ stepFish wTime dt allFish food plants f = do
   (dec, brain') <- runBrainM (fBrain f) p
 
   let ctrl = Control (dTurn dec) (dThrust dec)
-      body' = stepBody dt (currentAt wTime pos) ctrl b
+      body' = stepBody dt (turnRate t) (currentAt wTime pos) ctrl b
 
   pure $ f { fBody   = body'
            , fBrain  = brain'
@@ -817,9 +826,16 @@ makeBabies ((a, b):rest) nid maxG = do
 emergencySeed :: [Fish] -> Int -> RandM ([Fish], Int)
 emergencySeed fs0 nid0 = go fs0 nid0 [Minnow, Goldfish, Predator]
   where
-    go acc nid [] = pure (acc, nid)
+    go acc nid []
+      = pure (acc, nid)
+
     go acc nid (sp:rest)
-      | any (\f -> fSpecies f == sp) acc = go acc nid rest
+      | length acc >= maxPop
+          = pure (acc, nid)
+
+      | any (\f -> fSpecies f == sp) acc
+          = go acc nid rest
+
       | otherwise = do
           f <- spawnRandom nid sp
           go (f : acc) (nid + 1) rest
@@ -876,12 +892,16 @@ putAt r c s = [ ((r, c + i), ch) | (i, ch) <- zip [0..] s
 
 colorize :: Int -> Int -> Char -> String
 colorize r c ch
-  | r == 0 = skyBlue ++ [ch]
+  | r == 0 = electricCyan ++ [ch]
+  | ch `elem` "()" = seaGreen ++ [ch]
   | ch `elem` "|/\\" = seaGreen ++ [ch]
+  | ch == '~' = electricCyan ++ [ch]
+  | ch == 'o' = electricCyan ++ [ch]
   | ch == '*' = goldTint ++ [ch]
   | ch == '!' = coralRed ++ [ch]
-  | ch `elem` "?z.~o+#^v" = dimGray ++ [ch]
+  | ch `elem` "?z.+#^v" = dimGray ++ [ch]
   | otherwise = skyBlue ++ [ch]
+
 
 renderAscii :: World -> String
 renderAscii w = unlines (top : body ++ [bottom] ++ map (++ "\ESC[K") status)
@@ -894,23 +914,21 @@ renderAscii w = unlines (top : body ++ [bottom] ++ map (++ "\ESC[K") status)
 
     drawPlant p =
       let baseRow = rows - 2
-          topRow = max 1 (round (tankH - plantHeight p))
+          topRow = max 1 (round (tankH - min 5.2 (plantHeight p)))
           center = round (plantX p)
-          swayAt r = round (sin (wTime w * 0.8 + plantAge p * 0.3 + fromIntegral r * 0.22))
-          stem =
-            [ ((r, center + swayAt r), '|')
-            | r <- [topRow .. baseRow]
-            , center + swayAt r >= 0
-            , center + swayAt r < cols
-            ]
-          leaves =
-            [ ((r, center + swayAt r + side), if side < 0 then '/' else '\\')
-            | r <- [topRow + 1, topRow + 3 .. baseRow - 1]
-            , side <- [-1, 1]
-            , center + swayAt r + side >= 0
-            , center + swayAt r + side < cols
-            ]
-      in stem ++ leaves
+          swayAt r =
+            round (sin (wTime w * 0.8
+                      + plantAge p * 0.3
+                      + fromIntegral r * 0.22))
+      in concat
+           [ let x = center + swayAt r
+                 leftGlyph = if even r then ')' else '('
+                 rightGlyph = if even r then '(' else ')'
+             in [ ((r, x - 1), leftGlyph)
+                , ((r, x + 1), rightGlyph)
+                ]
+           | r <- [topRow .. baseRow]
+           ]
     foodDraw = concat [putAt (round y) (round x) "*" | Food (V x y) _ <- wFood w]
     bubbleDraw = concat [putAt (round y) (round x) "o" | V x y <- wBubbles w]
 
@@ -1000,13 +1018,20 @@ renderBraille w = unlines (top : body ++ [bottom] ++ map (++ "\ESC[K") status)
 
     plantPixels p =
       let sx = round ((plantX p / tankW) * fromIntegral (subW - 1))
-          heightDots = max 1 (round (plantHeight p / tankH * fromIntegral subH))
+          heightDots =
+            max 1
+              (round (min 5.2 (plantHeight p) / tankH
+                       * fromIntegral subH))
           top = max 0 (subH - heightDots)
-      in [ (sx + dx, sy)
+      in [ (x, sy)
          | sy <- [top .. subH - 1]
-         , dx <- [-1, 0, 1]
-         , sx + dx >= 0
-         , sx + dx < subW
+         , let sway = round
+                 (sin (wTime w * 0.8
+                     + plantAge p * 0.3
+                     + fromIntegral sy * 0.08) * 1.5)
+               x = sx + sway
+         , x >= 0
+         , x < subW
          ]
 
     dotGrid :: Array (Int, Int) Int
