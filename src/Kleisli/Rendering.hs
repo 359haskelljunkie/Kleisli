@@ -50,7 +50,7 @@ putAt r c s = [ ((r, c + i), ch) | (i, ch) <- zip [0..] s
               , r >= 0, r < rows, c + i >= 0, c + i < cols ]
 
 colorize :: Int -> Int -> Char -> String
-colorize r c ch
+colorize r _ ch
   | r == 0 = electricCyan ++ [ch]
   | ch `elem` "()" = seaGreen ++ [ch]
   | ch `elem` "|/\\" = seaGreen ++ [ch]
@@ -73,21 +73,15 @@ renderAscii w = unlines (top : body ++ [bottom] ++ map (++ "\ESC[K") status)
 
     drawPlant p =
       let baseRow = rows - 2
-          topRow = max 1 (round (tankH - min 5.2 (plantHeight p)))
+          topRow = max 1 (round (tankH - plantHeight p))
           center = round (plantX p)
           swayAt r =
-            round (sin (wTime w * 0.8
-                      + plantAge p * 0.3
-                      + fromIntegral r * 0.22))
-      in concat
-           [ let x = center + swayAt r
-                 leftGlyph = if even r then ')' else '('
-                 rightGlyph = if even r then '(' else ')'
-             in [ ((r, x - 1), leftGlyph)
-                , ((r, x + 1), rightGlyph)
-                ]
-           | r <- [topRow .. baseRow]
-           ]
+            round (0.7 * sin (wTime w * 0.8
+                            + plantAge p * 0.3
+                            + fromIntegral r * 0.22))
+      in [ ((r, center + swayAt r), if even r then '(' else ')')
+         | r <- [topRow .. baseRow] ]
+         
     foodDraw = concat [putAt (round y) (round x) "*" | Food (V x y) _ <- wFood w]
     bubbleDraw = concat [putAt (round y) (round x) "o" | V x y <- wBubbles w]
 
@@ -181,9 +175,9 @@ renderBraille w = unlines (top : body ++ [bottom] ++ map (++ "\ESC[K") status)
             max 1
               (round (min 5.2 (plantHeight p) / tankH
                        * fromIntegral subH))
-          top = max 0 (subH - heightDots)
+          plantTop = max 0 (subH - heightDots)
       in [ (x, sy)
-         | sy <- [top .. subH - 1]
+         | sy <- [plantTop .. subH - 1]
          , let sway = round
                  (sin (wTime w * 0.8
                      + plantAge p * 0.3

@@ -5,8 +5,6 @@ import Control.Monad (ap, liftM)
 import Data.Bits (shiftR, xor)
 import Data.Word (Word64)
 
--- Random generator and its pure state monad.
-
 --------------------------------------------------------------------------------
 -- Чиста монада за случайност в Клайсли стрелките (RandM)
 --------------------------------------------------------------------------------
@@ -34,11 +32,12 @@ randRange lo hi = do
   pure (lo + r * (hi - lo))
 
 --------------------------------------------------------------------------------
+-- Вектор и генератор на случайни числа
+--------------------------------------------------------------------------------
 
--- Basic vector type.
 data V = V !Double !Double deriving (Eq, Show)
 
--- SplitMix64 generator state.
+-- SplitMix64
 newtype Gen = Gen Word64
 
 rand :: Gen -> (Double, Gen)
@@ -51,8 +50,8 @@ rand (Gen s) =
 
 --------------------------------------------------------------------------------
 -- Параметри на аквариума и режими на визуализация
+--------------------------------------------------------------------------------
 
--- Aquarium dimensions and simulation settings.
 data RenderMode = AsciiMode | BrailleMode deriving (Eq, Show)
 
 cols, rows :: Int
@@ -63,11 +62,18 @@ tankW, tankH :: Double
 tankW = fromIntegral cols
 tankH = fromIntegral rows
 
+-- Най-ниският ред, до който плуват рибите. Растенията стигат до ред
+-- tankH - 2, затова рибите могат да се скрият в тях.
+swimFloor :: Double
+swimFloor = tankH - 2
+
 frameMicros :: Int
 frameMicros = 33000
 
-maxPop :: Int
-maxPop = 12
+maxPop, maxPredators, maxPlants :: Int
+maxPop = 34
+maxPredators = 3
+maxPlants = 14
 
 kelpColumns :: [Int]
 kelpColumns = [6, 15, 27, 41, 55, 69]
@@ -76,13 +82,12 @@ kelpColumns = [6, 15, 27, 41, 55, 69]
 -- Видове, настроения и еволюиращ геном (Traits)
 --------------------------------------------------------------------------------
 
--- Species, moods and inherited traits.
 data Species = Minnow | Goldfish | Predator deriving (Eq, Show)
 data Mood = Wander | Feed | Hunt | Flee | Hide | Rest | Social deriving (Eq, Show)
 
 data Traits = Traits
-  { maxSpeed   :: !Double
-  , turnRate   :: !Double   -- радиани в секунда
+  { maxSpeed   :: !Double   -- клетки/сек при пълна тяга
+  , turnRate   :: !Double   -- максимална ъглова скорост, радиани в секунда
   , hungerRate :: !Double
   , sight      :: !Double
   , fearRadius :: !Double
@@ -90,10 +95,14 @@ data Traits = Traits
   , boldness   :: !Double
   } deriving (Eq, Show)
 
--- Body control and physical state.
+--------------------------------------------------------------------------------
+-- Тяло: команда и физично състояние
+--------------------------------------------------------------------------------
+
 data Control = Control
-  { cTurn   :: !Double   -- желано завиване в [-1, 1]
-  , cThrust :: !Double   -- тяга в [0, 1.4]
+  { cTurn    :: !Double   -- желан завой в [-1, 1], дял от turnRate
+  , cThrust  :: !Double   -- тяга в [0, 1.45], дял от maxSpeed
+  , cStartle :: !Bool     -- C-start: рязък завой и тласък (само за един такт)
   }
 
 data Body = Body
@@ -104,7 +113,10 @@ data Body = Body
   , bSpine   :: ![V]      -- верига сегменти зад главата (от най-близкия до опашката)
   }
 
--- Planning and brain state types.
+--------------------------------------------------------------------------------
+-- Планиране и състояние на мозъка
+--------------------------------------------------------------------------------
+
 data Cofree f a = a :< f (Cofree f a) deriving Functor
 
 data ActionStep = ActionStep
@@ -126,19 +138,20 @@ data Percept = Percept
   , pPrey      :: !(Maybe V)
   , pThreat    :: !(Maybe V)
   , pShelter   :: !(Maybe V)
-  , pFlockCo   :: !(Maybe V)   -- център на ятото
-  , pFlockSep  :: !V           -- вектор за отдалечаване от прекалено близки риби
+  , pFlockCo   :: !(Maybe V)      -- център на ятото
+  , pFlockSep  :: !V              -- вектор за отдалечаване от прекалено близки риби
   , pFlockHead :: !(Maybe Double) -- среден курс на съседите
   , pInKelp    :: !Bool
   , pAte       :: !Bool
   }
 
 data Decision = Decision
-  { dTurn   :: !Double
-  , dThrust :: !Double
-  , dMood   :: !Mood
-  , dHunger :: !Double
-  , dEnergy :: !Double
+  { dTurn    :: !Double
+  , dThrust  :: !Double
+  , dMood    :: !Mood
+  , dHunger  :: !Double
+  , dEnergy  :: !Double
+  , dStartle :: !Bool
   }
 
 data Mem = Mem
@@ -150,10 +163,13 @@ data Mem = Mem
   , mBurstTimer :: !Double   -- таймер за burst-and-glide импулс
   , mCurious    :: !Double
   , mSocial     :: !Double
+  , mCool       :: !Double   -- време до следващо възможно стряскане
   }
 
+--------------------------------------------------------------------------------
+-- Организми и състояние на света
+--------------------------------------------------------------------------------
 
--- Organisms and ecosystem state.
 data Fish = Fish
   { fId      :: !Int
   , fSpecies :: !Species
@@ -178,7 +194,6 @@ data Plant = Plant
   , plantAge    :: !Double
   } deriving (Eq, Show)
 
-
 data World = World
   { wFish      :: [Fish]
   , wFood      :: [Food]
@@ -191,5 +206,3 @@ data World = World
   , wDeaths    :: !Int
   , wMaxGen    :: !Int
   }
-
-

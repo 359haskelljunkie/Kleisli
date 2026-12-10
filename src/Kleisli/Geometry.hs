@@ -22,6 +22,9 @@ unit v = let n = len v in if n < 1e-9 then V 0 0 else (1 / n) *^ v
 dist :: V -> V -> Double
 dist (V x y) (V a b) = sqrt ((x - a) * (x - a) + 4 * (y - b) * (y - b))
 
+clampTo :: Double -> Double -> Double -> Double
+clampTo lo hi = max lo . min hi
+
 -- Нормализира ъгъл в интервала [-pi, pi]
 normAngle :: Double -> Double
 normAngle a =
@@ -31,65 +34,67 @@ normAngle a =
   where
     mod' x y = x - fromIntegral (floor (x / y) :: Int) * y
 
--- Желан ъгъл на завиване [-1, 1] към целева точка
+-- Желан завой в [-1, 1] към целева точка. Командата е ДЯЛ от максималната
+-- ъглова скорост: пълна при грешка над ~46 градуса (0.8 rad), пропорционална
+-- под нея. Реалната скорост на завиване се получава в stepBody (команда * turnRate).
+-- Вторият параметър се пази само за съвместимост с извикващия код.
 turnToward :: Double -> Double -> V -> V -> Double
-turnToward heading turnRate pos target =
+turnToward heading _turnRate pos target =
   let d = target ^-^ pos
   in if len d < 1e-6
        then 0
        else
          let desired = atan2 (2 * sndY d) (fstX d)
              diff = normAngle (desired - heading)
-             maxStep = max 0.05 turnRate
-         in max (-1) (min 1 (diff / maxStep))
+         in clampTo (-1) 1 (diff / 0.8)
   where
     fstX (V x _) = x
     sndY (V _ y) = y
 
---------------------------------------------------------------------------------
--- SplitMix64 генератор на случайни числа
---------------------------------------------------------------------------------
-
--- Чиста функция на тялото: тяга действа по посока на носа, завоят е ограничен от turnRate
-stepBody :: Double -> Double -> V -> Control -> Body -> Body
-stepBody dt maxTurnRate current (Control rawTurn rawThrust) b =
-  let turnCmd = max (-1) (min 1 rawTurn)
-      thrustCmd = max 0 (min 1.45 rawThrust)
-      -- Индивидуалната генетична характеристика вече управлява реалния завой.
-      -- Долната граница предпазва от нулева или невалидна скорост на завъртане.
+-- Чиста функция на тялото: тласъкът дърпа скоростта към thrust * maxSpeed,
+-- водата съпротивлява, завоят е команда * turnRate, течението е скорост по x.
+stepBody :: Double -> Double -> Double -> V -> Control -> Body -> Body
+stepBody dt maxTurnRate maxV current (Control rawTurn rawThrust startle) b =
+  let turnCmd = clampTo (-1) 1 rawTurn
+      thrustCmd = clampTo 0 1.45 rawThrust
       effectiveTurnRate = max 0.05 maxTurnRate
-      heading' = normAngle
-        (bHeading b + turnCmd * effectiveTurnRate * dt)
-      noseDir = V (cos heading') (0.5 * sin heading')
-      -- Съпротивление на водата + тласък напред по носа + леко течение
-      drag = exp (-1.6 * dt)
-      accel = (thrustCmd * 16.0) *^ noseDir ^+^ current
-      vel0 = drag *^ bVel b ^+^ dt *^ accel
-      -- Рибата се движи предимно напред по носа си (малко странично плъзгане при рязък завой)
-      forwardSpeed = max 0 (fstV vel0 * cos heading' + 2.0 * sndV vel0 * sin heading')
-      speed' = min 14.0 (max (if thrustCmd > 0.1 then 1.2 else 0.0) forwardSpeed)
-      vel' = V (speed' * cos heading') (0.5 * speed' * sin heading')
 
-      V nx ny = bPos b ^+^ dt *^ vel'
-      clamp lo hi x v
-        | x < lo    = (lo, abs v * 0.45)
-        | x > hi    = (hi, negate (abs v) * 0.45)
-        | otherwise = (x, v)
-      (x, vx') = clamp 2 (tankW - 2) nx (fstV vel')
-      (y, vy') = clamp 2 (tankH - 4) ny (sndV vel')
-      pos' = V x y
-      actualSpeed = sqrt (vx' * vx' + 4 * vy' * vy')
+      -- Текуща скорост във физични единици (редът е 2x по-висок от колоната)
+      V vx0 vy0 = bVel b
+      speed0 = sqrt (vx0 * vx0 + 4 * vy0 * vy0)
 
-      -- Фазата на опашката расте със скоростта; при плъзгане бързо затихва
-      phase' = bPhase b + actualSpeed * dt * (1.35 + 1.8 * thrustCmd)
+      -- C-start: мигновен завой встрани и тласък
+      (hdgS, speedS)
+        | startle   = (normAngle (bHeading b + turnCmd * 1.2), max speed0 (1.5 * maxV))
+        | otherwise = (bHeading b, speed0)
 
-      -- Сегментите следват главата с фиксирана стъпка за плавно извиване
+      heading0 = normAngle (hdgS + turnCmd * effectiveTurnRate * dt)
+      speed' = clampTo 0 (1.7 * maxV) (speedS + dt * 2.2 * (thrustCmd * maxV - speedS))
+
+      V px py = bPos b
+      V cx _ = current
+      nx = px + dt * (speed' * cos heading0 + cx)
+      ny = py + dt * (0.5 * speed' * sin heading0)
+
+      -- Удар в стена: отскок от страничните, плъзгане по пода и тавана
+      hitX = nx < 2 || nx > tankW - 2
+      hitY = ny < 2 || ny > swimFloor
+      slideH = if cos heading0 >= 0 then 0 else pi
+      heading' | hitX && hitY = slideH
+               | hitX         = normAngle (pi - heading0)
+               | hitY         = slideH
+               | otherwise    = heading0
+      speedF = if hitX || hitY then 0.7 * speed' else speed'
+      pos' = V (clampTo 2 (tankW - 2) nx) (clampTo 2 swimFloor ny)
+      vel' = V (speedF * cos heading') (0.5 * speedF * sin heading')
+
+      -- Фазата на опашката расте със скоростта
+      phase' = bPhase b + speedF * dt * (1.35 + 1.8 * thrustCmd)
+
+      -- Сегментите следват главата с фиксирана стъпка (твърда верига)
       segSpacing = 0.72
       spine' = followChain pos' segSpacing (bSpine b)
-  in Body pos' (V vx' vy') heading' phase' spine'
-  where
-    fstV (V a _) = a
-    sndV (V _ c) = c
+  in Body pos' vel' heading' phase' spine'
 
 followChain :: V -> Double -> [V] -> [V]
 followChain _ _ [] = []
@@ -98,9 +103,5 @@ followChain leader spacing (seg:rest) =
       d = dist leader seg
       seg' = if d < 1e-6
                then leader ^-^ V spacing 0
-               else leader ^+^ ((spacing / max spacing d) *^ delta)
+               else leader ^+^ ((spacing / d) *^ delta)
   in seg' : followChain seg' spacing rest
-
---------------------------------------------------------------------------------
--- Коиндуктивно планиране (Cofree) + Клайсли мозък (BrainM)
---------------------------------------------------------------------------------

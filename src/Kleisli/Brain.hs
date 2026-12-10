@@ -9,11 +9,12 @@ import Kleisli.Geometry
 baseTraits :: Species -> Traits
 baseTraits Minnow   = Traits 9.5  5.2 0.042 21.0 14.0 2.0 0.45
 baseTraits Goldfish = Traits 7.4  4.0 0.034 25.0 17.0 2.4 0.35
-baseTraits Predator = Traits 7.2  3.3 0.024 32.0 0.0  3.8 0.80
+baseTraits Predator = Traits 7.2  3.3 0.020 32.0 0.0  3.8 0.80
 
+-- Скоростта, зрението и маневреността струват енергия (еволюционен компромис)
 metabolicCost :: Traits -> Double
 metabolicCost t =
-  0.020 + 0.0016 * maxSpeed t + 0.0004 * sight t + 0.0012 * turnRate t
+  0.007 + 0.0006 * maxSpeed t + 0.00015 * sight t + 0.0004 * turnRate t
 
 mutate :: Double -> Double -> Double -> RandM Double
 mutate lo hi val = do
@@ -39,35 +40,38 @@ bestPlan (root :< branches) =
   let childBest = maximumBy (comparing asScore) (map bestPlan branches)
   in root { asScore = asScore root + 0.55 * asScore childBest }
 
+-- Бягство: при близка заплаха пълен завой встрани и най-силен тласък.
+-- (Вторият параметър се пази само за съвместимост с извикващия код.)
 fleeTurn :: Double -> Double -> V -> V -> (Double, Double)
-fleeTurn heading trRate pos threat =
-  let d = dist pos threat
-      awayVec = pos ^-^ threat
+fleeTurn heading _trRate pos threat =
+  let awayVec = pos ^-^ threat
       awayAngle = atan2 (2 * sndV awayVec) (fstX awayVec)
-      -- C-start: при много близка заплаха завихме рязко (~115 градуса) встрани
-      cStart = d < 7.0
-      targetAngle = if cStart
-                      then normAngle (awayAngle + if normAngle (awayAngle - heading) >= 0 then 1.9 else -1.9)
-                      else awayAngle
-      diff = normAngle (targetAngle - heading)
-      turnCmd = max (-1) (min 1 (diff / max 0.05 trRate))
-      thrustCmd = if cStart then 1.42 else 1.22
-  in (turnCmd, thrustCmd)
+      diff = normAngle (awayAngle - heading)
+  in if dist pos threat < 7.0
+       then (if diff >= 0 then 1 else -1, 1.42)
+       else (clampTo (-1) 1 (diff / 0.8), 1.22)
   where
     fstX (V x _) = x
     sndV (V _ y) = y
+
+-- Леко "отблъскване" от страничните стени и тавана: смесва завоя на плана със
+-- завой навътре, колкото по-близо е рибата до стената. Подът е мек (рибата
+-- плъзга по него), затова там няма отблъскване.
+wallBlend :: Double -> V -> Double -> Double -> Double
+wallBlend tr pos hdg planTurn =
+  let V x y = pos
+      prox = maximum [ max 0 ((6 - x) / 6), max 0 ((x - (tankW - 6)) / 6), max 0 ((4 - y) / 4) ]
+      tx = if x < 6 then x + 10 else if x > tankW - 6 then x - 10 else x
+      ty = if y < 4 then y + 5 else y
+      w = min 0.9 (prox * 1.2)
+  in if prox <= 0 then planTurn
+     else (1 - w) * planTurn + w * turnToward hdg tr pos (V tx ty)
 
 buildPlans :: Species -> Traits -> Mem -> Percept -> Double -> [PlanTree]
 buildPlans sp t m p burstPulse =
   let pos = pPos p
       hdg = pHeading p
       tr  = turnRate t
-      -- Избягване на стените като корекция на целевата посока
-      wallMarginX = if fstX pos < 6 then 1 else if fstX pos > tankW - 6 then -1 else 0
-      wallMarginY = if sndY pos < 4 then 1 else if sndY pos > tankH - 5 then -1 else 0
-      hasWall = wallMarginX /= 0 || wallMarginY /= 0
-      wallTarget = V (max 4 (min (tankW - 4) (fstX pos + 8 * fromIntegral wallMarginX)))
-                     (max 3 (min (tankH - 4) (sndY pos + 6 * fromIntegral wallMarginY)))
 
       baseThrust = if burstPulse > 0 then 1.15 else 0.22
 
@@ -86,14 +90,15 @@ buildPlans sp t m p burstPulse =
         (Just th, Just sh) ->
           let safety = (1.0 - boldness t) * 26.0 + if pInKelp p then 14.0 else 0.0
               (ht, hth) = if pInKelp p
-                             then (0.0, 0.12) -- притаена в водораслите
+                             then (0.0, 0.0) -- притаена в водораслите
                              else (turnToward hdg tr pos sh, 1.05)
               next = [ActionStep Flee (fst (fleeTurn hdg tr pos th)) 1.2 10.0 :< []]
           in [ActionStep Hide ht hth safety :< next]
         _ -> []
 
+      -- Хищникът ловува само когато е наистина гладен
       huntPlan = case (sp == Predator, pPrey p) of
-        (True, Just pr) | mHunger m > 0.25 ->
+        (True, Just pr) | mHunger m > 0.45 ->
           let d = dist pos pr
               drive = mHunger m * 42.0 - d * 0.45
               ht = turnToward hdg tr pos pr
@@ -107,7 +112,8 @@ buildPlans sp t m p burstPulse =
           let d = dist pos fd
               drive = mHunger m * 36.0 - d * 0.4
               ft = turnToward hdg tr pos fd
-              fth = if d < 6 then 0.85 else max 0.45 burstPulse
+              -- близо до храната рибата забавя, за да не кръжи около нея
+              fth = if d < 6 then 0.5 else max 0.45 burstPulse
           in [ActionStep Feed ft fth drive :< []]
         _ -> []
 
@@ -125,24 +131,19 @@ buildPlans sp t m p burstPulse =
                         else 0.0
             alignTurn = case pFlockHead p of
                           Nothing -> 0.0
-                          Just avgH -> 0.45 * max (-1) (min 1 (normAngle (avgH - hdg) / max 0.05 tr))
+                          Just avgH -> 0.45 * clampTo (-1) 1 (normAngle (avgH - hdg) / 0.8)
             cohTurn = case pFlockCo p of
                         Nothing -> 0.0
                         Just co -> 0.35 * turnToward hdg tr pos co
-        in max (-1) (min 1 (sepTurn + alignTurn + cohTurn))
+        in clampTo (-1) 1 (sepTurn + alignTurn + cohTurn)
 
       wanderMood = if mSocial m > 0 && maybe False (const True) (pFlockCo p) then Social else Wander
-      goalTurn = if hasWall
-                   then turnToward hdg tr pos wallTarget
-                   else turnToward hdg tr pos (mGoal m)
-      combinedTurn = max (-1) (min 1 (0.55 * goalTurn + 0.45 * flockTurn))
+      goalTurn = turnToward hdg tr pos (mGoal m)
+      combinedTurn = clampTo (-1) 1 (0.55 * goalTurn + 0.45 * flockTurn)
       wThrust = if wanderMood == Social then baseThrust * 0.85 else baseThrust
       basePlan = [ActionStep wanderMood combinedTurn wThrust 8.0 :< []]
 
   in fleePlan ++ hidePlan ++ huntPlan ++ feedPlan ++ restPlan ++ basePlan
-  where
-    fstX (V x _) = x
-    sndY (V _ y) = y
 
 brainM :: Species -> Traits -> Mem -> BrainM RandM
 brainM sp t m = BrainM $ \p -> do
@@ -152,7 +153,7 @@ brainM sp t m = BrainM $ \p -> do
       hasFlock = maybe False (const True) (pFlockCo p)
 
       hunger
-        | pAte p    = max 0 (mHunger m - if sp == Predator then 0.58 else 0.50)
+        | pAte p    = max 0 (mHunger m - 0.50)
         | otherwise = min 1 (mHunger m + hungerRate t * dt)
 
       energy
@@ -162,13 +163,13 @@ brainM sp t m = BrainM $ \p -> do
   (goal, timer) <-
     if dist (pPos p) (mGoal m) < 3.5 || mTimer m <= 0
       then do
-        gx <- randRange 4 (tankW - 4)
-        gy <- randRange 3 (tankH - 4)
+        gx <- randRange 7 (tankW - 7)
+        gy <- randRange 4 (tankH - 6)
         tm <- randRange 3.0 9.0
         pure (V gx gy, tm)
       else pure (mGoal m, mTimer m - dt)
 
-  -- 4. Burst-and-glide: периодичен импулс на тяга, последван от плъзгане
+  -- Burst-and-glide: периодичен импулс на тяга, последван от плъзгане
   rBurst <- randM
   (burstTimer', burstPulse) <-
     if mBurstTimer m > 0
@@ -183,16 +184,19 @@ brainM sp t m = BrainM $ \p -> do
         | hasFlock && rSocial < dt * 0.45  = 3.5
         | otherwise                        = 0
 
+      -- Стряскане: внезапна заплаха наблизо (само при нова заплаха и след пауза)
+      startle = case pThreat p of
+        Just th -> mMood m /= Flee && mCool m <= 0 && dist (pPos p) th < 0.55 * fearRadius t
+        Nothing -> False
+      cool' = if startle then 2.5 else max 0 (mCool m - dt)
+
       mem1 = m { mHunger = hunger, mEnergy = energy, mGoal = goal
                , mTimer = timer, mBurstTimer = burstTimer', mSocial = max 0 socialT }
       plans = buildPlans sp t mem1 p burstPulse
       chosen = bestPlan (maximumBy (comparing (asScore . bestPlan)) plans)
       mood = asMood chosen
-      decision = Decision (asTurn chosen) (asThrust chosen) mood hunger energy
-      mem2 = mem1 { mMood = mood }
+      turn = wallBlend (turnRate t) (pPos p) (pHeading p) (asTurn chosen)
+      decision = Decision turn (asThrust chosen) mood hunger energy startle
+      mem2 = mem1 { mMood = mood, mCool = cool' }
 
   pure (decision, brainM sp t mem2)
-
---------------------------------------------------------------------------------
--- Организми и свят
---------------------------------------------------------------------------------

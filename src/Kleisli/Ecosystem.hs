@@ -7,6 +7,7 @@ import Kleisli.Types
 import Kleisli.Geometry
 import Kleisli.Brain
 
+-- Рибата е скрита, когато е сред достатъчно високо растение.
 inKelp :: [Plant] -> V -> Bool
 inKelp plants (V x y) =
   any covered plants
@@ -16,11 +17,12 @@ inKelp plants (V x y) =
       && y >= tankH - plantHeight p
       && y <= tankH - 2
 
--- Точки, към които рибите могат да се насочват за укритие.
+-- Укрития: само растения, до които рибата реално може да стигне и да се скрие.
 plantShelters :: [Plant] -> [V]
 plantShelters plants =
-  [ V (plantX p) (tankH - plantHeight p * 0.55)
+  [ V (plantX p) (min swimFloor (tankH - plantHeight p * 0.5))
   | p <- plants
+  , plantHeight p >= 2.5
   ]
 
 --------------------------------------------------------------------------------
@@ -47,8 +49,8 @@ updatePlants dt plants = do
                 (plantHealth p + dt * (0.004 - neighbours * 0.0015)))
 
             height' =
-              min 5.2
-                 (plantHeight p + dt * 0.025 * health')
+              min 4.0
+                 (plantHeight p + dt * 0.05 * health')
 
         in p
           { plantHeight = height'
@@ -61,37 +63,28 @@ updatePlants dt plants = do
         | p <- plants
         , let p' = grow p
         , plantHealth p' > 0.08
-        , plantAge p' < 260
+        , plantAge p' < 600
         ]
 
       mature =
         [ p
         | p <- grown
         , plantAge p > 18
-        , plantHeight p > 3.5
+        , plantHeight p > 3.0
         , plantHealth p > 0.65
         ]
 
   r <- randM
-  offset <- randRange (-4.5) 4.5
+  candidates <- mapM (const (randRange 3 (tankW - 3))) [1 .. 4 :: Int]
 
-  if r < dt * 0.025
-     && length grown < 18
+  if r < dt * 0.05
+     && length grown < maxPlants
      && not (null mature)
     then do
-
-      indexRandom <- randRange 0 (fromIntegral (length mature))
-      let index = min (length mature - 1) (floor indexRandom)
-          parent = mature !! index
-
-          seedX =
-            max 3
-            (min (tankW - 3) (plantX parent + offset))
-
-          seed =
-            Plant seedX 0.8 0.65 0
-
-      pure (seed : grown)
+      -- Семето пада на най-"празното" от няколко случайни места
+      let gap x = minimum (99 : [abs (x - plantX q) | q <- grown])
+          seedX = snd (maximum [(gap x, x) | x <- candidates])
+      pure (Plant seedX 0.8 0.65 0 : grown)
 
     else
       pure grown
@@ -107,32 +100,35 @@ spawnWithTraits ident sp tr genNum pos = do
   hdg <- randRange (-pi) pi
   let hunger = 0.14 + 0.30 * c
       curiosity = 0.20 + 0.80 * a
-      life = case sp of Minnow -> 95; Goldfish -> 125; Predator -> 175
+      life = case sp of Minnow -> 140; Goldfish -> 190; Predator -> 300
       energy = 0.72 + 0.25 * b
       segs = case sp of Minnow -> 2; Goldfish -> 3; Predator -> 5
       body = Body pos (V 0 0) hdg 0 (initSpine pos hdg segs)
-      mem = Mem hunger energy Wander pos 0 0 curiosity 0
+      mem = Mem hunger energy Wander pos 0 0 curiosity 0 0
   pure (Fish ident sp tr genNum (brainM sp tr mem) body
-             Wander hunger energy 0 life (9 + 18 * c))
+             Wander hunger energy 0 life (6 + 8 * c))
 
+-- Нова риба на случайно място и на случайна възраст (за да не измират наведнъж)
 spawnRandom :: Int -> Species -> RandM Fish
 spawnRandom ident sp = do
-  rx <- randRange 5 (tankW - 5)
-  ry <- randRange 4 (tankH - 5)
-  spawnWithTraits ident sp (baseTraits sp) 1 (V rx ry)
+  rx <- randRange 8 (tankW - 8)
+  ry <- randRange 4 (tankH - 6)
+  frac <- randRange 0 0.5
+  f <- spawnWithTraits ident sp (baseTraits sp) 1 (V rx ry)
+  pure f { fAge = frac * fLife f }
 
 initialFish :: [(Int, Species)]
 initialFish =
-  zip [1..] (replicate 5 Minnow ++ replicate 2 Goldfish ++ [Predator])
+  zip [1..] (replicate 8 Minnow ++ replicate 4 Goldfish ++ [Predator])
 
 initWorld :: Word64 -> World
 initWorld seed =
   let (fs, g1) = runRandM (mapM (uncurry spawnRandom) initialFish) (Gen seed)
       food = [Food (V (7 + fromIntegral i * 6.5) (4 + fromIntegral (i `mod` 4) * 3)) 48 | i <- [0..10 :: Int]]
       plants =
-        [ Plant (fromIntegral x) h 0.9 0
+        [ Plant (fromIntegral x) h 0.9 20
         | (x, h) <- zip kelpColumns
-            [3.0, 3.8, 2.8, 4.0, 3.4, 3.0]
+            [3.6, 4.4, 3.4, 4.8, 4.0, 3.6]
         ]
   in World fs food [] plants g1 0 (length fs + 1) 0 0 1
 
@@ -162,13 +158,14 @@ canEatFood Minnow   = True
 canEatFood Goldfish = True
 canEatFood Predator = False
 
+-- Течение: скорост по x, по-силна близо до повърхността
 currentAt :: Double -> V -> V
 currentAt t (V _ y) =
   let depthFactor = max 0.15 (1.0 - y / tankH)
   in V (0.55 * depthFactor * sin (t * 0.35 + y * 0.2)) 0
 
 stepFish :: Double -> Double -> [Fish] -> [Food] -> [Plant] -> Fish -> RandM Fish
-stepFish wTime dt allFish food plants f = do
+stepFish now dt allFish food plants f = do
   let t = fTraits f
       b = fBody f
       pos = bPos b
@@ -180,10 +177,11 @@ stepFish wTime dt allFish food plants f = do
 
       prey = [o | o <- others, isPreyFor (fSpecies f) (fSpecies o), visibleToPredator o]
       hunters = [o | o <- others, isPreyFor (fSpecies o) (fSpecies f)]
-      school = [o | o <- others, fSpecies o == fSpecies f, dist pos (bPos (fBody o)) < 18]
-      tooClose = [o | o <- others, dist pos (bPos (fBody o)) < 4.5]
+      sameKind = [o | o <- others, fSpecies o == fSpecies f]
+      school = [o | o <- sameKind, dist pos (bPos (fBody o)) < 18]
+      tooClose = [o | o <- sameKind, dist pos (bPos (fBody o)) < 4.5]
 
-      -- Отдалечаване (separation) от твърде близки съседи
+      -- Отдалечаване (separation) от твърде близки рибки от същия вид
       sepVec = foldr (^+^) (V 0 0)
         [ let d = pos ^-^ bPos (fBody o)
               mag = dist pos (bPos (fBody o))
@@ -200,7 +198,7 @@ stepFish wTime dt allFish food plants f = do
 
       ateFood = canEatFood (fSpecies f) && fHunger f > 0.25 &&
                 any (\(Food v _) -> dist pos v < reach t) food
-      atePrey = fSpecies f == Predator && fHunger f > 0.25 &&
+      atePrey = fSpecies f == Predator && fHunger f > 0.45 &&
                 any (\o -> dist pos (bPos (fBody o)) < reach t) prey
 
       p = Percept pos (bVel b) (bHeading b) dt foodTarget preyTarget threat
@@ -208,8 +206,8 @@ stepFish wTime dt allFish food plants f = do
 
   (dec, brain') <- runBrainM (fBrain f) p
 
-  let ctrl = Control (dTurn dec) (dThrust dec)
-      body' = stepBody dt (turnRate t) (currentAt wTime pos) ctrl b
+  let ctrl = Control (dTurn dec) (dThrust dec) (dStartle dec)
+      body' = stepBody dt (turnRate t) (maxSpeed t) (currentAt now pos) ctrl b
 
   pure $ f { fBody   = body'
            , fBrain  = brain'
@@ -224,7 +222,6 @@ stepFish wTime dt allFish food plants f = do
 -- Общ цикъл на екосистемата
 --------------------------------------------------------------------------------
 
-
 step :: Double -> World -> World
 step dt w =
   let old = wFish w
@@ -233,14 +230,20 @@ step dt w =
           (mapM (stepFish (wTime w) dt old (wFood w) (wPlants w)) old)
           (wGen w)
 
-
-      hungryPredators = [h | h <- old, fSpecies h == Predator, fHunger h > 0.25]
-      caughtIds =
-        [ fId f | f <- old, fSpecies f /= Predator
-                , any (\h -> dist (bPos (fBody f)) (bPos (fBody h)) < reach (fTraits h)) hungryPredators ]
+      -- Улов и хранене се изчисляват спрямо състоянието ПРЕДИ хода.
+      -- Всеки гладен хищник хваща най-много една (най-близката) плячка на удар.
+      posOf o = bPos (fBody o)
+      hungryPredators = [h | h <- old, fSpecies h == Predator, fHunger h > 0.45]
+      catchOf h =
+        case [ (dist (posOf o) (posOf h), fId o)
+             | o <- old, fSpecies o /= Predator
+             , dist (posOf o) (posOf h) < reach (fTraits h) ] of
+          [] -> []
+          xs -> [snd (minimumBy (comparing fst) xs)]
+      caughtIds = concatMap catchOf hungryPredators
       foodEaten (Food v _) =
         any (\f -> canEatFood (fSpecies f) && fHunger f > 0.25 &&
-                   dist (bPos (fBody f)) v < reach (fTraits f)) old
+                   dist (posOf f) v < reach (fTraits f)) old
 
       dead f = fAge f > fLife f || (fHunger f > 0.985 && fEnergy f < 0.06)
       survivors = [f | f <- moved, fId f `notElem` caughtIds, not (dead f)]
@@ -251,15 +254,21 @@ step dt w =
         in Food (V x' (min (tankH - 4) (y + 1.35 * dt))) (ttl - dt)
       food1 = [fall fd | fd@(Food _ ttl) <- wFood w, not (foodEaten fd), ttl > 0]
 
-      eligible f = fHunger f < 0.32 && fEnergy f > 0.52 && fAge f > 12 && fBreed f <= 0
+      -- Размножаване; хищниците имат отделен таван
+      eligible f = fHunger f < 0.40 && fEnergy f > 0.45 && fAge f > 12 && fBreed f <= 0
       candidates =
         [ (a, b) | (i, a) <- zip [0::Int ..] survivors
                  , b <- drop (i + 1) survivors
                  , fSpecies a == fSpecies b
                  , eligible a, eligible b
-                 , dist (bPos (fBody a)) (bPos (fBody b)) < 7.5 ]
+                 , dist (posOf a) (posOf b) < 9 ]
       room = max 0 (maxPop - length survivors)
-      pairs = take room (pickPairs candidates)
+      predatorCount = length [f | f <- survivors, fSpecies f == Predator]
+      predRoom = max 0 (maxPredators - predatorCount)
+      allPairs = pickPairs candidates
+      preyPairs = [pr | pr@(a, _) <- allPairs, fSpecies a /= Predator]
+      predPairs = take predRoom [pr | pr@(a, _) <- allPairs, fSpecies a == Predator]
+      pairs = take room (preyPairs ++ predPairs)
 
       ((babies, nextId1, maxG1), g2) =
         runRandM
@@ -272,7 +281,7 @@ step dt w =
       parentIds = concat [[fId a, fId b] | (a, b) <- pairs]
       survivors' =
         map (\f -> if fId f `elem` parentIds
-                     then f { fBreed = 24 }
+                     then f { fBreed = 12 }
                      else f)
             survivors
 
@@ -313,28 +322,27 @@ makeBabies ((a, b):rest) nid maxG = do
   (bs, nid2, maxG2) <- makeBabies rest (nid + 1) (max maxG childGen)
   pure (baby : bs, nid2, maxG2)
 
+-- Минимален брой на вид: ако падне под него, "преплува" нова риба от съседен
+-- аквариум (иначе един самотен екземпляр няма с кого да се размножи).
+minimums :: [(Species, Int)]
+minimums = [(Minnow, 3), (Goldfish, 3), (Predator, 1)]
+
 emergencySeed :: [Fish] -> Int -> RandM ([Fish], Int)
-emergencySeed fs0 nid0 = go fs0 nid0 [Minnow, Goldfish, Predator]
+emergencySeed fs0 nid0 = go fs0 nid0 minimums
   where
-    go acc nid []
-      = pure (acc, nid)
-
-    go acc nid (sp:rest)
-      | length acc >= maxPop
-          = pure (acc, nid)
-
-      | any (\f -> fSpecies f == sp) acc
-          = go acc nid rest
-
+    go acc nid [] = pure (acc, nid)
+    go acc nid ((sp, need) : rest)
+      | length acc >= maxPop = pure (acc, nid)
+      | length [f | f <- acc, fSpecies f == sp] >= need = go acc nid rest
       | otherwise = do
           f <- spawnRandom nid sp
-          go (f : acc) (nid + 1) rest
+          go (f : acc) (nid + 1) ((sp, need) : rest)
 
 updateEnvironment :: Double -> Double -> [Food] -> [V] -> RandM ([Food], [V])
 updateEnvironment dt _ food1 bubbles0 = do
   rFood <- randM
   rxFood <- randRange 3 (tankW - 3)
-  let food2 = if rFood < dt * 0.42 && length food1 < 14
+  let food2 = if rFood < dt * 1.0 && length food1 < 20
               then Food (V rxFood 1) 58 : food1
               else food1
   rBub <- randM
@@ -344,8 +352,3 @@ updateEnvironment dt _ food1 bubbles0 = do
                  then V rxBub (tankH - 3) : risen
                  else risen
   pure (food2, bubbles1)
-
---------------------------------------------------------------------------------
--- 2 & 3. Плавен завой на спрайта + опашка, свързана със скоростта
---------------------------------------------------------------------------------
-
