@@ -74,6 +74,8 @@ buildPlans sp t m p burstPulse =
       tr  = turnRate t
 
       baseThrust = if burstPulse > 0 then 1.15 else 0.22
+      night = isNight (pDaylight p)
+      nightBoost = if night then 1.3 else 1.0
 
       fleePlan = case pThreat p of
         Nothing -> []
@@ -98,9 +100,9 @@ buildPlans sp t m p burstPulse =
 
       -- Хищникът ловува само когато е наистина гладен
       huntPlan = case (sp == Predator, pPrey p) of
-        (True, Just pr) | mHunger m > 0.45 ->
+        (True, Just pr) | mHunger m > predatorHungerThreshold (pDaylight p) ->
           let d = dist pos pr
-              drive = mHunger m * 42.0 - d * 0.45
+              drive = (mHunger m * 42.0 - d * 0.45) * nightBoost
               ht = turnToward hdg tr pos pr
               hth = if d < 8 then 1.25 else max 0.55 burstPulse
               burst = [ActionStep Hunt ht 1.3 (drive * 0.7) :< []]
@@ -118,9 +120,12 @@ buildPlans sp t m p burstPulse =
         _ -> []
 
       restPlan =
-        let need = if (mMood m == Rest && mEnergy m < 0.72) || mEnergy m < 0.14
-                   then (1.0 - mEnergy m) * 40.0
-                   else 0.0
+        let tired = if (mMood m == Rest && mEnergy m < 0.72) || mEnergy m < 0.14
+                    then (1.0 - mEnergy m) * 40.0
+                    else 0.0
+            -- Нощем рибите (без хищника) спят, освен ако не ги гони глад или опасност
+            sleepy = if night && sp /= Predator then 22.0 else 0.0
+            need = max tired sleepy
         in if need > 0 then [ActionStep Rest 0.0 0.0 need :< []] else []
 
       -- Ято: комбинация от отдалечаване (separation), подравняване (alignment) и привличане (cohesion)

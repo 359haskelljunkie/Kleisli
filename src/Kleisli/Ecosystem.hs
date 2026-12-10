@@ -1,6 +1,7 @@
 module Kleisli.Ecosystem where
 
 import Data.List (minimumBy)
+import Data.Maybe (isJust)
 import Data.Ord (comparing)
 import Data.Word (Word64)
 import Kleisli.Types
@@ -89,6 +90,58 @@ updatePlants dt plants = do
     else
       pure grown
 
+--------------------------------------------------------------------------------
+-- Медузи и раци
+--------------------------------------------------------------------------------
+
+fracPart :: Double -> Double
+fracPart x = x - fromIntegral (floor x :: Int)
+
+-- Медузата се свива (тласък нагоре) и после бавно потъва. Към това се
+-- добавят бавно колебание на дълбочината и течението на водата.
+stepJelly :: Double -> Double -> V -> Jelly -> Jelly
+stepJelly dt now (V cx cy) j =
+  let phase' = fracPart (jellyPhase j + dt * 0.45)
+      pulse = if phase' < 0.35 then -2.4 else 1.29
+      target = jellyBase j + 3.5 * sin (2 * pi * now / 50 + jellyBase j)
+      vy = pulse + 0.4 * (target - jellyY j) + cy
+      vx = jellyDrift j + cx
+      nx = jellyX j + dt * vx
+      ny = jellyY j + dt * vy
+      drift' | nx < 6          = abs (jellyDrift j)
+             | nx > tankW - 6  = negate (abs (jellyDrift j))
+             | otherwise       = jellyDrift j
+  in j { jellyX = max 6 (min (tankW - 6) nx)
+       , jellyY = max 3 (min (tankH - 8) ny)
+       , jellyPhase = phase'
+       , jellyDrift = drift' }
+
+-- Ракът върви към най-близката храна по дъното, иначе се разхожда бавно
+stepCrab :: Double -> [Food] -> Crab -> RandM Crab
+stepCrab dt food c = do
+  r1 <- randM
+  r2 <- randM
+  let floorFood = [ x | Food (V x y) _ <- food, y >= tankH - 5 ]
+      target = case floorFood of
+        [] -> Nothing
+        xs -> Just (minimumBy (comparing (\x -> abs (x - crabX c))) xs)
+      (dir, timer) = case target of
+        Just fx | abs (fx - crabX c) > 1.0 -> (signum (fx - crabX c), crabTimer c)
+        _ | crabTimer c <= 0 ->
+              (if r1 < 0.33 then -1 else if r1 < 0.66 then 0 else 1, 2 + 4 * r2)
+          | otherwise -> (crabDir c, crabTimer c - dt)
+      speed = if isJust target then 4.0 else 1.2
+      nx = crabX c + dir * speed * dt
+      (x', dir') | nx < 4         = (4, 1)
+                 | nx > tankW - 4 = (tankW - 4, -1)
+                 | otherwise      = (nx, dir)
+  pure c { crabX = x', crabDir = dir', crabTimer = timer
+         , crabStep = crabStep c + abs (dir' * speed) * dt * 1.5 }
+
+--------------------------------------------------------------------------------
+-- Раждане на риби и начално състояние
+--------------------------------------------------------------------------------
+
 initSpine :: V -> Double -> Int -> [V]
 initSpine pos hdg n = [pos ^-^ V (fromIntegral i * 0.72 * cos hdg) (fromIntegral i * 0.36 * sin hdg) | i <- [1..n]]
 
@@ -128,9 +181,11 @@ initWorld seed =
       plants =
         [ Plant (fromIntegral x) h 0.9 20
         | (x, h) <- zip kelpColumns
-            [3.6, 4.4, 3.4, 4.8, 4.0, 3.6]
+            [2.8, 3.4, 2.6, 3.8, 3.2, 2.8]
         ]
-  in World fs food [] plants g1 0 (length fs + 1) 0 0 1
+      jellies = [ Jelly 25 8 0 0.4 8, Jelly 58 11 0.5 (-0.35) 11 ]
+      crabs = [ Crab 30 1 3 0, Crab 56 (-1) 4 0 ]
+  in World fs food [] plants g1 0 (length fs + 1) 0 0 1 jellies crabs
 
 nearest :: V -> Double -> [V] -> Maybe V
 nearest pos radius vs = case [(dist pos v, v) | v <- vs, dist pos v < radius] of
@@ -158,11 +213,19 @@ canEatFood Minnow   = True
 canEatFood Goldfish = True
 canEatFood Predator = False
 
--- Течение: скорост по x, по-силна близо до повърхността
+-- Течение (клетки/сек по x, редове/сек по y):
+--   * по-силно близо до повърхността;
+--   * камъните го разбутват встрани близо до дъното;
+--   * фонтанът вдига водата нагоре.
 currentAt :: Double -> V -> V
-currentAt t (V _ y) =
+currentAt t (V x y) =
   let depthFactor = max 0.15 (1.0 - y / tankH)
-  in V (0.55 * depthFactor * sin (t * 0.35 + y * 0.2)) 0
+      base = 0.55 * depthFactor * sin (t * 0.35 + y * 0.2)
+      nearFloor = clampTo 0 1 ((y - (tankH - 9)) / 5)
+      rockPush = sum [ 0.6 * exp (negate (((x - r) / 3) ^ (2 :: Int))) * clampTo (-1) 1 ((x - r) / 3)
+                     | rc <- rockColumns, let r = fromIntegral rc ]
+      up = negate (1.4 * exp (negate (((x - fountainX) / 3.5) ^ (2 :: Int))) * (0.4 + 0.6 * y / tankH))
+  in V (base + rockPush * nearFloor) up
 
 stepFish :: Double -> Double -> [Fish] -> [Food] -> [Plant] -> Fish -> RandM Fish
 stepFish now dt allFish food plants f = do
@@ -170,6 +233,7 @@ stepFish now dt allFish food plants f = do
       b = fBody f
       pos = bPos b
       others = [o | o <- allFish, fId o /= fId f]
+      d = daylight now
 
       visibleToPredator o =
         let effSight = if inKelp plants (bPos (fBody o)) then sight t * 0.45 else sight t
@@ -183,9 +247,9 @@ stepFish now dt allFish food plants f = do
 
       -- Отдалечаване (separation) от твърде близки рибки от същия вид
       sepVec = foldr (^+^) (V 0 0)
-        [ let d = pos ^-^ bPos (fBody o)
+        [ let dv = pos ^-^ bPos (fBody o)
               mag = dist pos (bPos (fBody o))
-          in if mag < 1e-5 then V 0 0 else ((4.5 - mag) / 4.5) *^ unit d
+          in if mag < 1e-5 then V 0 0 else ((4.5 - mag) / 4.5) *^ unit dv
         | o <- tooClose ]
 
       foodPositions = [v | Food v _ <- food]
@@ -198,11 +262,11 @@ stepFish now dt allFish food plants f = do
 
       ateFood = canEatFood (fSpecies f) && fHunger f > 0.25 &&
                 any (\(Food v _) -> dist pos v < reach t) food
-      atePrey = fSpecies f == Predator && fHunger f > 0.45 &&
+      atePrey = fSpecies f == Predator && fHunger f > predatorHungerThreshold d &&
                 any (\o -> dist pos (bPos (fBody o)) < reach t) prey
 
       p = Percept pos (bVel b) (bHeading b) dt foodTarget preyTarget threat
-                  shelter flockCo sepVec flockHd (inKelp plants pos) (ateFood || atePrey)
+                  shelter flockCo sepVec flockHd (inKelp plants pos) (ateFood || atePrey) d
 
   (dec, brain') <- runBrainM (fBrain f) p
 
@@ -225,15 +289,17 @@ stepFish now dt allFish food plants f = do
 step :: Double -> World -> World
 step dt w =
   let old = wFish w
+      now = wTime w
+      d = daylight now
       (moved, g1) =
         runRandM
-          (mapM (stepFish (wTime w) dt old (wFood w) (wPlants w)) old)
+          (mapM (stepFish now dt old (wFood w) (wPlants w)) old)
           (wGen w)
 
       -- Улов и хранене се изчисляват спрямо състоянието ПРЕДИ хода.
       -- Всеки гладен хищник хваща най-много една (най-близката) плячка на удар.
       posOf o = bPos (fBody o)
-      hungryPredators = [h | h <- old, fSpecies h == Predator, fHunger h > 0.45]
+      hungryPredators = [h | h <- old, fSpecies h == Predator, fHunger h > predatorHungerThreshold d]
       catchOf h =
         case [ (dist (posOf o) (posOf h), fId o)
              | o <- old, fSpecies o /= Predator
@@ -241,21 +307,26 @@ step dt w =
           [] -> []
           xs -> [snd (minimumBy (comparing fst) xs)]
       caughtIds = concatMap catchOf hungryPredators
-      foodEaten (Food v _) =
+      eatenByFish (Food v _) =
         any (\f -> canEatFood (fSpecies f) && fHunger f > 0.25 &&
                    dist (posOf f) v < reach (fTraits f)) old
+      -- ракът чисти храната, паднала на дъното
+      eatenByCrab (Food (V x y) _) =
+        y >= tankH - 5 && any (\c -> abs (crabX c - x) < 2.0) (wCrabs w)
+      foodEaten fd = eatenByFish fd || eatenByCrab fd
 
       dead f = fAge f > fLife f || (fHunger f > 0.985 && fEnergy f < 0.06)
       survivors = [f | f <- moved, fId f `notElem` caughtIds, not (dead f)]
       deathsNow = length moved - length survivors
 
+      -- Храната пада до дъното (swimFloor), където я достигат и рибите, и ракът
       fall (Food (V x y) ttl) =
-        let x' = max 3 (min (tankW - 3) (x + 0.35 * dt * sin (wTime w + y)))
-        in Food (V x' (min (tankH - 4) (y + 1.35 * dt))) (ttl - dt)
+        let x' = max 3 (min (tankW - 3) (x + 0.35 * dt * sin (now + y)))
+        in Food (V x' (min swimFloor (y + 1.35 * dt))) (ttl - dt)
       food1 = [fall fd | fd@(Food _ ttl) <- wFood w, not (foodEaten fd), ttl > 0]
 
-      -- Размножаване; хищниците имат отделен таван
-      eligible f = fHunger f < 0.40 && fEnergy f > 0.45 && fAge f > 12 && fBreed f <= 0
+      -- Размножаване: само пораснали риби; хищниците имат отделен таван
+      eligible f = fHunger f < 0.40 && fEnergy f > 0.45 && growthOf f >= 1 && fBreed f <= 0
       candidates =
         [ (a, b) | (i, a) <- zip [0::Int ..] survivors
                  , b <- drop (i + 1) survivors
@@ -278,6 +349,11 @@ step dt w =
       (plants1, g3) =
         runRandM (updatePlants dt (wPlants w)) g2
 
+      (crabs1, g4) =
+        runRandM (mapM (stepCrab dt (wFood w)) (wCrabs w)) g3
+
+      jellies1 = [ stepJelly dt now (currentAt now (V (jellyX j) (jellyY j))) j | j <- wJellies w ]
+
       parentIds = concat [[fId a, fId b] | (a, b) <- pairs]
       survivors' =
         map (\f -> if fId f `elem` parentIds
@@ -285,24 +361,26 @@ step dt w =
                      else f)
             survivors
 
-      ((alive, nextId2), g4) =
-        runRandM (emergencySeed (survivors' ++ babies) nextId1) g3
+      ((alive, nextId2), g5) =
+        runRandM (emergencySeed (survivors' ++ babies) nextId1) g4
 
-      ((food2, bubbles), g5) =
+      ((food2, bubbles), g6) =
         runRandM
-          (updateEnvironment dt (wTime w) food1 (wBubbles w))
-          g4
+          (updateEnvironment dt now food1 (wBubbles w))
+          g5
 
   in w { wFish    = alive
        , wFood    = food2
        , wBubbles = bubbles
        , wPlants  = plants1
-       , wGen     = g5
-       , wTime    = wTime w + dt
+       , wGen     = g6
+       , wTime    = now + dt
        , wNextId  = nextId2
        , wBirths  = wBirths w + length babies
        , wDeaths  = wDeaths w + deathsNow
        , wMaxGen  = maxG1
+       , wJellies = jellies1
+       , wCrabs   = crabs1
        }
 
 pickPairs :: [(Fish, Fish)] -> [(Fish, Fish)]
@@ -339,7 +417,7 @@ emergencySeed fs0 nid0 = go fs0 nid0 minimums
           go (f : acc) (nid + 1) ((sp, need) : rest)
 
 updateEnvironment :: Double -> Double -> [Food] -> [V] -> RandM ([Food], [V])
-updateEnvironment dt _ food1 bubbles0 = do
+updateEnvironment dt now food1 bubbles0 = do
   rFood <- randM
   rxFood <- randRange 3 (tankW - 3)
   let food2 = if rFood < dt * 1.0 && length food1 < 20
@@ -347,8 +425,14 @@ updateEnvironment dt _ food1 bubbles0 = do
               else food1
   rBub <- randM
   rxBub <- randRange 4 (tankW - 4)
-  let risen = [V x (y - 3.0 * dt) | V x y <- bubbles0, y > 1]
+  rFount <- randM
+  jx <- randRange (-0.8) 0.8
+  -- мехурчетата се полюшват; фонтанът пуска непрекъсната струя от дъното
+  let risen = [ V (x + dt * 0.6 * sin (now * 2.2 + y)) (y - 3.0 * dt) | V x y <- bubbles0, y > 1 ]
       bubbles1 = if rBub < dt * 0.65
                  then V rxBub (tankH - 3) : risen
                  else risen
-  pure (food2, bubbles1)
+      bubbles2 = if rFount < dt * 7 && length bubbles1 < 150
+                 then V (fountainX + jx) (tankH - 3.5) : bubbles1
+                 else bubbles1
+  pure (food2, bubbles2)

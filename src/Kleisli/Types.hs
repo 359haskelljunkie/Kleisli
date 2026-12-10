@@ -78,6 +78,28 @@ maxPlants = 14
 kelpColumns :: [Int]
 kelpColumns = [6, 15, 27, 41, 55, 69]
 
+-- Украса на дъното: камъни (центрове по колони) и фонтан от мехурчета
+rockColumns :: [Int]
+rockColumns = [10, 33, 48, 62, 75]
+
+fountainX :: Double
+fountainX = 20
+
+-- Денонощие: пълният цикъл е dayLength секунди. Светлината е в [0, 1]:
+-- 1 е пладне, 0 е среднощ. Симулацията започва сутрин.
+dayLength :: Double
+dayLength = 120
+
+daylight :: Double -> Double
+daylight t = 0.5 + 0.5 * sin (2 * pi * t / dayLength)
+
+isNight :: Double -> Bool
+isNight d = d < 0.3
+
+-- Хищникът ловува при по-малък глад нощем
+predatorHungerThreshold :: Double -> Double
+predatorHungerThreshold d = if isNight d then 0.30 else 0.45
+
 --------------------------------------------------------------------------------
 -- Видове, настроения и еволюиращ геном (Traits)
 --------------------------------------------------------------------------------
@@ -143,6 +165,7 @@ data Percept = Percept
   , pFlockHead :: !(Maybe Double) -- среден курс на съседите
   , pInKelp    :: !Bool
   , pAte       :: !Bool
+  , pDaylight  :: !Double         -- светлина в [0, 1]
   }
 
 data Decision = Decision
@@ -194,6 +217,27 @@ data Plant = Plant
   , plantAge    :: !Double
   } deriving (Eq, Show)
 
+-- Растеж: от 0 (новородена) до 1 (напълно пораснала на петата част от живота)
+growthOf :: Fish -> Double
+growthOf f = min 1 (fAge f / max 1 (0.2 * fLife f))
+
+-- Медуза: пулсира (фаза в цикли), носи се нагоре-надолу около дълбочина jellyBase
+data Jelly = Jelly
+  { jellyX     :: !Double
+  , jellyY     :: !Double
+  , jellyPhase :: !Double
+  , jellyDrift :: !Double   -- хоризонтална скорост, клетки/сек
+  , jellyBase  :: !Double   -- средна дълбочина (ред)
+  } deriving (Eq, Show)
+
+-- Раче: ходи по дъното и яде паднала храна
+data Crab = Crab
+  { crabX     :: !Double
+  , crabDir   :: !Double    -- -1, 0 или 1
+  , crabTimer :: !Double    -- време до промяна на посоката
+  , crabStep  :: !Double    -- фаза на краката
+  } deriving (Eq, Show)
+
 data World = World
   { wFish      :: [Fish]
   , wFood      :: [Food]
@@ -205,4 +249,6 @@ data World = World
   , wBirths    :: !Int
   , wDeaths    :: !Int
   , wMaxGen    :: !Int
+  , wJellies   :: [Jelly]
+  , wCrabs     :: [Crab]
   }
