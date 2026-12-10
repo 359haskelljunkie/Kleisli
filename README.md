@@ -1,6 +1,9 @@
 
 # Kleisli <@)))><
 
+<img width="1869" height="748" alt="{CB1C6C6F-3042-4D26-8A79-221E2C473454}" src="https://github.com/user-attachments/assets/1b02f984-7e1b-4d59-92c0-ba82bae64251" />
+
+
 Малка автономна екосистема, изследваща Haskell, теорията на категориите и изкуствения живот.
 
 <img width="1800" height="949" alt="733397052-a58a4bcb-8fa4-4994-92d6-620266c13021" src="https://github.com/user-attachments/assets/eefbf417-027d-4584-80f9-ac176c7e4324" />
